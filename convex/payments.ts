@@ -1,71 +1,73 @@
 import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 
-export const getPaymentStatus = query({
-  args: { merchantTransactionId: v.string() },
+export const getSandboxPayout = query({
+  args: { idempotencyKey: v.string() },
   handler: async (ctx, args) => {
-    return await ctx.db
-      .query("payments")
-      .withIndex("by_merchantTransactionId", (q) =>
-        q.eq("merchantTransactionId", args.merchantTransactionId)
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return null;
+
+    const record = await ctx.db
+      .query("sandboxPayouts")
+      .withIndex("by_idempotencyKey", (q) =>
+        q.eq("idempotencyKey", args.idempotencyKey)
       )
       .unique();
+
+    if (!record || record.userId !== identity.subject) return null;
+    return record;
   },
 });
 
-export const listUserPayments = query({
-  args: { userId: v.string() },
-  handler: async (ctx, args) => {
+export const listUserSandboxPayouts = query({
+  args: {},
+  handler: async (ctx) => {
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) return [];
+
     return await ctx.db
-      .query("payments")
-      .withIndex("by_userId", (q) => q.eq("userId", args.userId))
+      .query("sandboxPayouts")
+      .withIndex("by_userId", (q) => q.eq("userId", identity.subject))
       .order("desc")
       .collect();
   },
 });
 
-export const createPayment = mutation({
+export const recordSandboxPayout = mutation({
   args: {
-    userId: v.string(),
-    amount: v.number(),
-    merchantTransactionId: v.string(),
+    amountInr: v.number(),
+    idempotencyKey: v.string(),
+    zoneId: v.string(),
+    triggerType: v.string(),
   },
   handler: async (ctx, args) => {
-    return await ctx.db.insert("payments", {
-      userId: args.userId,
-      amount: args.amount,
-      status: "PENDING",
-      merchantTransactionId: args.merchantTransactionId,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    });
-  },
-});
+    const identity = await ctx.auth.getUserIdentity();
+    if (!identity) throw new Error("Not authenticated");
 
-export const updatePaymentStatus = mutation({
-  args: {
-    merchantTransactionId: v.string(),
-    status: v.string(),
-    phonepeTransactionId: v.optional(v.string()),
-  },
-  handler: async (ctx, args) => {
-    const payment = await ctx.db
-      .query("payments")
-      .withIndex("by_merchantTransactionId", (q) =>
-        q.eq("merchantTransactionId", args.merchantTransactionId)
+    const existing = await ctx.db
+      .query("sandboxPayouts")
+      .withIndex("by_idempotencyKey", (q) =>
+        q.eq("idempotencyKey", args.idempotencyKey)
       )
       .unique();
 
-    if (!payment) {
-      throw new Error("Payment not found");
+    if (existing) {
+      if (existing.userId !== identity.subject) {
+        throw new Error("Idempotency key belongs to another account");
+      }
+      return existing._id;
     }
 
-    await ctx.db.patch(payment._id, {
-      status: args.status,
-      phonepeTransactionId: args.phonepeTransactionId,
-      updatedAt: Date.now(),
+    const now = Date.now();
+    return await ctx.db.insert("sandboxPayouts", {
+      userId: identity.subject,
+      amountInr: args.amountInr,
+      status: "SIMULATED_CREDITED",
+      idempotencyKey: args.idempotencyKey,
+      zoneId: args.zoneId,
+      triggerType: args.triggerType,
+      createdAt: now,
+      updatedAt: now,
     });
-
-    return payment._id;
   },
 });

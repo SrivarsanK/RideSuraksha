@@ -1,0 +1,36 @@
+[package]
+name = "ridesuraksha-oracle"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Unified B2B Parametric Risk-Map, Open-Meteo Weather/AQI Oracle & IRDAI Regulatory Sandbox Engine for RideSuraksha"
+license = "MIT"
+
+[dependencies]
+axum = { version = "0.8", features = ["macros"] }
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+jsonwebtoken = "9"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time", "net"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower-http = { version = "0.6", features = ["cors", "trace", "limit", "set-header", "compression-gzip"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+base64 = "0.22"
+http-body-util = "0.1"
+rsa = { version = "0.9", features = ["pem"] }
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,13 +1,6 @@
 import { cronJobs } from "convex/server";
-import { internal } from "./_generated/api";
 
+// Weather & AQI ingestion now runs inside the unified Rust oracle engine (services/oracle-rs).
 const crons = cronJobs();
-
-crons.interval(
-  "Sync from legacy Postgres",
-  { minutes: 1 },
-  internal.postgres.fetchAndSyncFromPostgres,
-  { limit: 100 }
-);
 
 export default crons;

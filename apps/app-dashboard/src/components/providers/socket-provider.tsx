@@ -1,77 +1,73 @@
-"use client";
+'use client';
 
-import React, { createContext, useContext, useEffect, useState } from "react";
-import { socket } from "@/lib/socket";
+import React, { createContext, useContext, useEffect, useState } from 'react';
+import { ORACLE_API_URL } from '@/services/api';
 
-type SocketContextType = {
+type OracleStreamContextType = {
   isConnected: boolean;
-  socket: any;
+  lastEventAt: string | null;
 };
 
-const SocketContext = createContext<SocketContextType>({
+const OracleStreamContext = createContext<OracleStreamContextType>({
   isConnected: false,
-  socket: null,
+  lastEventAt: null,
 });
 
-export const useSocket = () => useContext(SocketContext);
+export const useOracleStream = () => useContext(OracleStreamContext);
 
 export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   const [isConnected, setIsConnected] = useState(false);
+  const [lastEventAt, setLastEventAt] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!socket) return;
+    if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      return;
+    }
 
-    function onConnect() {
+    const source = new EventSource(`${ORACLE_API_URL}/api/v1/stream`);
+
+    source.addEventListener('oracle:connected', () => {
       setIsConnected(true);
-      console.log("🟢 Insurer Socket Connected");
-      // Use useUser session token in production; passing a dummy token for now to pass granular auth checks
-      socket.emit("join-room", { role: "INSURER", token: "mock-insurer-token-12345" });
-    }
+      setLastEventAt(new Date().toISOString());
+    });
 
-    function onDisconnect() {
+    source.addEventListener('oracle:poll', () => {
+      setIsConnected(true);
+      setLastEventAt(new Date().toISOString());
+    });
+
+    source.addEventListener('trigger:fired', (evt) => {
+      setLastEventAt(new Date().toISOString());
+      try {
+        const parsed = JSON.parse((evt as MessageEvent).data);
+        const eventData = parsed?.data;
+        if (eventData?.zone_name) {
+          import('sonner').then(({ toast }) => {
+            const label = eventData.is_simulated ? 'SANDBOX TRIGGER' : 'LIVE ORACLE TRIGGER';
+            toast.warning(`${label}: ${eventData.name}`, {
+              description: `${eventData.zone_name} (${eventData.actual_value} ${eventData.unit})`,
+              duration: 8000,
+            });
+          });
+        }
+      } catch {
+        // ignore malformed SSE frame
+      }
+    });
+
+    source.onerror = () => {
       setIsConnected(false);
-      console.log("🔴 Insurer Socket Disconnected");
-    }
-
-    function onNewClaim(data: any) {
-      import("sonner").then(({ toast }) => {
-        toast.info(`📝 NEW CLAIM: ${data.id}`, {
-          description: `${data.userName} submitted a ${data.type} claim for ${data.amount}.`,
-          duration: 8000,
-        });
-      });
-    }
-
-    function onTriggerAlert(data: any) {
-      import("sonner").then(({ toast }) => {
-        toast.error(`⚠️ SYSTEM TRIGGER: ${data.message}`, {
-          description: `${data.city} | ${data.severity} severity detection.`,
-          duration: 10000,
-        });
-      });
-    }
-
-    socket.on("connect", onConnect);
-    socket.on("disconnect", onDisconnect);
-    socket.on("new-claim", onNewClaim);
-    socket.on("trigger-alert", onTriggerAlert);
-
-    // Connection logic
-    socket.connect();
-
-    return () => {
-      socket.off("connect", onConnect);
-      socket.off("disconnect", onDisconnect);
-      socket.off("new-claim", onNewClaim);
-      socket.off("trigger-alert", onTriggerAlert);
-      socket.disconnect();
     };
 
+    return () => {
+      source.close();
+      setIsConnected(false);
+    };
   }, []);
 
   return (
-    <SocketContext.Provider value={{ isConnected, socket }}>
+    <OracleStreamContext.Provider value={{ isConnected, lastEventAt }}>
       {children}
-    </SocketContext.Provider>
+    </OracleStreamContext.Provider>
   );
 };

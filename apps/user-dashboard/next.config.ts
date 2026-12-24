@@ -2,20 +2,21 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   async rewrites() {
-    const apiBase = process.env.NEXT_PUBLIC_API_URL || (process.env.NODE_ENV === 'production' ? '' : 'http://localhost:5678');
-    
-    if (!apiBase && process.env.NODE_ENV === 'production') {
+    const apiBase =
+      process.env.NEXT_PUBLIC_ORACLE_API_URL ||
+      (process.env.NODE_ENV === "production" ? "" : "http://localhost:8080");
+
+    if (!apiBase) {
       return [];
     }
 
     return [
       {
-        source: '/api/:path*',
-        destination: `${apiBase}/api/:path*`,
+        source: "/api/v1/:path*",
+        destination: `${apiBase.replace(/\/$/, "")}/api/v1/:path*`,
       },
     ];
   },
-
 };
 
 export default nextConfig;

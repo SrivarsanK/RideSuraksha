@@ -15,17 +15,16 @@ export function useLossRatio() {
     async function fetchData() {
       try {
         if (USE_MOCK) {
-          await new Promise((r) => setTimeout(r, 400));
           const { mockLossRatioData } = await import('@/data/mock/lossRatio');
           setData(mockLossRatioData);
         } else {
-          const result = await getLossRatio('30d');
+          const result = await getLossRatio();
           setData(result);
         }
       } catch {
         const { mockLossRatioData } = await import('@/data/mock/lossRatio');
         setData(mockLossRatioData);
-        setError('Using fallback data');
+        setError('Using local fallback series');
       } finally {
         setLoading(false);
       }

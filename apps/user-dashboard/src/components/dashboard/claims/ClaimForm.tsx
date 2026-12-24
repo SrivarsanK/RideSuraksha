@@ -13,32 +13,28 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Translate } from "@/components/ui/translate";
 
+import type { Claim } from "./ClaimHistory";
+
 const claimTypes = [
   "Weather Disruption",
   "Bad Air Quality",
   "Others"
 ];
 
-export function ClaimForm({ onSuccess }: { onSuccess: (claim: any) => void }) {
+export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const typeParam = searchParams.get('type');
-  
   const titleParam = searchParams.get('title');
-  
+
   const [video, setVideo] = useState<File | null>(null);
   const [reason, setReason] = useState("");
-  const [claimType, setClaimType] = useState(typeParam || claimTypes[0]);
+  const [claimType, setClaimType] = useState(
+    typeParam && claimTypes.includes(typeParam) ? typeParam : claimTypes[0]
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [isSuccess] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // Sync state if param changes (e.g. user navigates while component mounted)
-  React.useEffect(() => {
-    if (typeParam && claimTypes.includes(typeParam)) {
-      setClaimType(typeParam);
-    }
-  }, [typeParam]);
 
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -57,38 +53,31 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: any) => void }) {
     console.log("Submitting claim evidence...", { title: titleParam || claimType });
 
     try {
-      // 1. Emit the claim via Socket.IO for real-time cross-app notification
-      const claimId = `CLM-${Math.floor(Math.random() * 9000) + 1000}`;
-      const claimData = {
-        id: claimId,
-        type: titleParam || claimType,
+      const amount = Number((searchParams.get('amount') || '500').replace(/[^\d.]/g, '')) || 500;
+      const { DashboardAPI } = await import('@/lib/api/dashboard');
+      await DashboardAPI.applyForClaim({
+        amount,
+        zone: 'CH-ORG-01',
         reason,
-        amount: searchParams.get('amount') || "₹1,000",
-        timestamp: new Date().toISOString(),
-        userName: "Arunavo" // Ideally from Clerk user
-      };
-
-      import("@/lib/socket").then(({ socket }) => {
-        if (socket.connected) {
-          socket.emit("submit-claim", claimData);
-          console.log("📡 Claim emitted to socket hub");
-        }
       });
 
-      // Mimic small upload delay for UX
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      
-      // Redirect to the AI Audit/Fraud detection page
+      onSuccess({
+        id: `SBX-${Date.now().toString().slice(-5)}`,
+        type: titleParam || claimType,
+        reason,
+        status: "Pending",
+        date: new Date().toLocaleDateString("en-IN"),
+        videoName: video.name,
+        amountRequested: `₹${amount}`,
+      });
+
       const params = new URLSearchParams();
       params.set('title', titleParam || claimType);
-      
       const amountParam = searchParams.get('amount');
       if (amountParam) params.set('amount', amountParam);
-      
-      console.log("Redirecting to audit page:", `/claims/audit?${params.toString()}`);
+
       router.push(`/claims/audit?${params.toString()}`);
-    } catch (err) {
-      console.error("Submission failed:", err);
+    } catch {
       setIsSubmitting(false);
     }
 

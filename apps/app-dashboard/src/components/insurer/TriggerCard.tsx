@@ -2,13 +2,13 @@
 
 import { TriggerEvent } from '@/types';
 import { cn } from '@/lib/utils';
-import { AlertCircle, Eye, CheckCircle2, TrendingUp } from 'lucide-react';
+import { AlertCircle, Eye, CheckCircle2, TrendingUp, type LucideIcon } from 'lucide-react';
 
 interface TriggerCardProps {
   trigger: TriggerEvent;
 }
 
-const statusConfig: Record<string, { bg: string; text: string; border: string; glow: string; icon: any }> = {
+const statusConfig: Record<string, { bg: string; text: string; border: string; glow: string; icon: LucideIcon }> = {
   NORMAL: { bg: 'bg-success/15', text: 'text-success', border: 'border-success/30', glow: 'neon-success', icon: CheckCircle2 },
   WATCH: { bg: 'bg-warning/15', text: 'text-warning', border: 'border-warning/30', glow: 'neon-warning', icon: Eye },
   TRIGGERED: { bg: 'bg-danger/15', text: 'text-danger', border: 'border-danger/30', glow: 'neon-danger', icon: AlertCircle },

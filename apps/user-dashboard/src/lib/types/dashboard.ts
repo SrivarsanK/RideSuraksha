@@ -3,7 +3,7 @@
  */
 export interface UserPolicy {
   plan: string;
-  tier: 'Lite' | 'Plus' | 'Max' | 'Premium';
+  tier: 'Lite' | 'Plus' | 'Max' | 'Premium' | 'IRDAI Sandbox';
   status: 'Active' | 'Pending' | 'Expired';
   zone: string;
   expiryDate: string;

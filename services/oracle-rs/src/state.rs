@@ -1,0 +1,239 @@
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+use std::time::Instant;
+
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{RwLock, broadcast};
+use uuid::Uuid;
+
+use crate::auth::ClerkJwtVerifier;
+use crate::config::AppConfig;
+use crate::fraud::{FlaggedClaimItem, initial_sandbox_fraud_queue};
+use crate::open_meteo::OpenMeteoClient;
+use crate::rate_limit::IpRateLimiter;
+use crate::triggers::{
+    ParametricTriggerEvent, TriggerStatus, TriggerType, ZoneWeatherReading, evaluate_zone_reading,
+};
+use crate::zones::CHENNAI_ZONES;
+
+const MAX_EVENTS_HISTORY: usize = 300;
+const MAX_AUDIT_HISTORY: usize = 500;
+const TRIGGER_COOLDOWN_MINUTES: i64 = 30;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", content = "data")]
+pub enum StreamMessage {
+    #[serde(rename = "oracle:poll")]
+    OraclePoll {
+        zones_updated: usize,
+        active_triggers: usize,
+        source: String,
+        timestamp: DateTime<Utc>,
+    },
+    #[serde(rename = "trigger:fired")]
+    TriggerFired(ParametricTriggerEvent),
+    #[serde(rename = "zone:status")]
+    ZoneStatusChanged {
+        zone_id: String,
+        issuances_paused: bool,
+        actor_id: String,
+        timestamp: DateTime<Utc>,
+    },
+    #[serde(rename = "fraud:resolved")]
+    FraudResolved {
+        claim_id: String,
+        decision: String,
+        actor_id: String,
+        timestamp: DateTime<Utc>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuditLogEntry {
+    pub id: String,
+    pub action: String,
+    pub actor_id: String,
+    pub zone_id: Option<String>,
+    pub detail: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SandboxPayoutRecord {
+    pub id: String,
+    pub idempotency_key: String,
+    pub worker_token: String,
+    pub zone_id: String,
+    pub trigger_type: TriggerType,
+    pub amount_inr: u32,
+    pub status: String,
+    pub sandbox_only: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+pub struct OracleStore {
+    pub readings: HashMap<String, ZoneWeatherReading>,
+    pub events: VecDeque<ParametricTriggerEvent>,
+    pub cooldowns: HashMap<(TriggerType, String), DateTime<Utc>>,
+    pub paused_zones: HashSet<String>,
+    pub fraud_queue: Vec<FlaggedClaimItem>,
+    pub sandbox_payouts: HashMap<String, SandboxPayoutRecord>,
+    pub audit_log: VecDeque<AuditLogEntry>,
+    pub last_poll_at: Option<DateTime<Utc>>,
+    pub oracle_source: String,
+    pub simulated_payout_lakhs: f64,
+}
+
+impl OracleStore {
+    pub fn new() -> Self {
+        let now = Utc::now();
+        let mut readings = HashMap::with_capacity(CHENNAI_ZONES.len());
+        for zone in &CHENNAI_ZONES {
+            readings.insert(
+                zone.id.to_string(),
+                ZoneWeatherReading::baseline_offline(now),
+            );
+        }
+
+        Self {
+            readings,
+            events: VecDeque::with_capacity(MAX_EVENTS_HISTORY),
+            cooldowns: HashMap::new(),
+            paused_zones: HashSet::new(),
+            fraud_queue: initial_sandbox_fraud_queue(),
+            sandbox_payouts: HashMap::new(),
+            audit_log: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
+            last_poll_at: None,
+            oracle_source: "initializing".to_string(),
+            simulated_payout_lakhs: 0.0,
+        }
+    }
+
+    pub fn push_event(&mut self, event: ParametricTriggerEvent) {
+        if self.events.len() >= MAX_EVENTS_HISTORY {
+            self.events.pop_back();
+        }
+        self.events.push_front(event);
+    }
+
+    pub fn push_audit(
+        &mut self,
+        action: impl Into<String>,
+        actor_id: impl Into<String>,
+        zone_id: Option<String>,
+        detail: impl Into<String>,
+    ) {
+        if self.audit_log.len() >= MAX_AUDIT_HISTORY {
+            self.audit_log.pop_back();
+        }
+        self.audit_log.push_front(AuditLogEntry {
+            id: format!("AUD-{}", Uuid::new_v4().simple()),
+            action: action.into(),
+            actor_id: actor_id.into(),
+            zone_id,
+            detail: detail.into(),
+            timestamp: Utc::now(),
+        });
+    }
+}
+
+impl Default for OracleStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<AppConfig>,
+    pub started_at: Instant,
+    pub store: Arc<RwLock<OracleStore>>,
+    pub verifier: ClerkJwtVerifier,
+    pub open_meteo: OpenMeteoClient,
+    pub read_limiter: IpRateLimiter,
+    pub write_limiter: IpRateLimiter,
+    pub stream_tx: broadcast::Sender<StreamMessage>,
+}
+
+impl AppState {
+    pub fn new(config: AppConfig, verifier: ClerkJwtVerifier) -> Result<Self, String> {
+        let open_meteo = OpenMeteoClient::new(
+            config.open_meteo_weather_url.clone(),
+            config.open_meteo_aqi_url.clone(),
+        )?;
+        let read_limiter = IpRateLimiter::new(config.rate_limit_read_rpm, config.trust_proxy);
+        let write_limiter = IpRateLimiter::new(config.rate_limit_write_rpm, config.trust_proxy);
+        let (stream_tx, _) = broadcast::channel(128);
+
+        Ok(Self {
+            config: Arc::new(config),
+            started_at: Instant::now(),
+            store: Arc::new(RwLock::new(OracleStore::new())),
+            verifier,
+            open_meteo,
+            read_limiter,
+            write_limiter,
+            stream_tx,
+        })
+    }
+
+    pub async fn run_live_poll(&self, actor_id: &str) -> Result<(usize, usize), String> {
+        let fresh_readings = self.open_meteo.fetch_all_chennai_zones().await?;
+        let now = Utc::now();
+        let mut fired_events = Vec::new();
+        let updated_count = fresh_readings.len();
+
+        {
+            let mut store = self.store.write().await;
+            for zone in &CHENNAI_ZONES {
+                if let Some(reading) = fresh_readings.get(zone.id) {
+                    let evaluated = evaluate_zone_reading(zone, reading, false);
+                    for event in evaluated {
+                        if event.status == TriggerStatus::Triggered {
+                            let key = (event.trigger_type, event.zone_id.clone());
+                            let in_cooldown = store.cooldowns.get(&key).is_some_and(|last| {
+                                now.signed_duration_since(*last)
+                                    < Duration::minutes(TRIGGER_COOLDOWN_MINUTES)
+                            });
+                            if !in_cooldown {
+                                store.cooldowns.insert(key, now);
+                                store.push_event(event.clone());
+                                fired_events.push(event);
+                            }
+                        } else {
+                            store.push_event(event);
+                        }
+                    }
+                    store.readings.insert(zone.id.to_string(), reading.clone());
+                }
+            }
+            store.last_poll_at = Some(now);
+            store.oracle_source = "open-meteo-live".to_string();
+            store.push_audit(
+                "ORACLE_POLL",
+                actor_id,
+                None,
+                format!(
+                    "Ingested Open-Meteo telemetry for {updated_count} zones; {} triggered events",
+                    fired_events.len()
+                ),
+            );
+        }
+
+        for event in &fired_events {
+            let _ = self
+                .stream_tx
+                .send(StreamMessage::TriggerFired(event.clone()));
+        }
+
+        let _ = self.stream_tx.send(StreamMessage::OraclePoll {
+            zones_updated: updated_count,
+            active_triggers: fired_events.len(),
+            source: "open-meteo-live".to_string(),
+            timestamp: now,
+        });
+
+        Ok((updated_count, fired_events.len()))
+    }
+}

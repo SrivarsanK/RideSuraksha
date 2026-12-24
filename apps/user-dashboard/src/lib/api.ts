@@ -1,208 +1,182 @@
-/**
- * API Service for RideSuraksha DashBoard
- */
+import { CHENNAI_ZONES } from '@/data/chennaiZones';
 
 export interface TriggerEvent {
   id?: string;
-  triggerType: 'RAINFALL' | 'AQI' | 'HEAT_INDEX' | 'FLOOD' | 'CIVIL';
+  triggerType: 'RAINFALL' | 'AQI' | 'HEAT_INDEX' | 'FLOOD' | 'CIVIL_DISRUPTION';
   zoneId: string;
   timestamp: string | Date;
   dataSource: string;
   thresholdValue: number;
   actualValue: number;
   status: 'ACTIVE' | 'RESOLVED';
-  metadata?: any;
+  metadata?: {
+    payoutAmount?: number;
+    weatherDescription?: string;
+    simulation?: boolean;
+    zoneName?: string;
+  };
 }
 
-export class TriggerService {
-  private static backendState: 'UP' | 'DOWN' | 'UNKNOWN' = 'UNKNOWN';
-  private static lastCheck: number = 0;
+export interface MonitoredZoneItem {
+  id: string;
+  name: string;
+  city: string;
+  region: string;
+  tier: 'RED' | 'ORANGE' | 'GREEN';
+  currentRisk: 'High' | 'Medium' | 'Low';
+}
 
-  /**
-   * Fetch recent trigger events for the dashboard with high-fidelity mock fallback
-   */
-  static async getTriggers(limit = 5): Promise<TriggerEvent[]> {
-    // Simulation: Load locally filed claims
+const ORACLE_API_URL = (
+  process.env.NEXT_PUBLIC_ORACLE_API_URL || 'http://localhost:8080'
+).replace(/\/$/, '');
+
+export class TriggerService {
+  static async getTriggers(limit = 10): Promise<TriggerEvent[]> {
     let localEvents: TriggerEvent[] = [];
     if (typeof window !== 'undefined') {
       try {
-        const filedClaimsRaw = localStorage.getItem('RideSuraksha_filed_claims');
-        if (filedClaimsRaw) {
-          const filedClaims = JSON.parse(filedClaimsRaw);
-          localEvents = filedClaims.map((c: any) => ({
+        const filedRaw = localStorage.getItem('RideSuraksha_filed_claims');
+        if (filedRaw) {
+          const filed = JSON.parse(filedRaw) as Array<{
+            id: string;
+            type: TriggerEvent['triggerType'];
+            zone: string;
+            timestamp: string;
+            amount: number;
+          }>;
+          localEvents = filed.map((c) => ({
             id: c.id,
             triggerType: c.type,
             zoneId: c.zone,
             timestamp: c.timestamp,
-            dataSource: 'D-ORACLE-TX',
+            dataSource: 'irdai-sandbox-local',
             thresholdValue: 0,
             actualValue: 0,
             status: 'ACTIVE',
-            metadata: { payoutAmount: c.amount, simulation: true }
+            metadata: { payoutAmount: c.amount, simulation: true },
           }));
         }
-      } catch (e) {
-        console.error("TriggerService: Failed to parse local filed claims", e);
+      } catch {
+        // ignore invalid local storage
       }
     }
 
-    // Circuit Breaker Logic: Skip fetch if server was recently down
-    if (this.backendState === 'DOWN' && Date.now() - this.lastCheck < 60000) {
-      const mockData = this.getMockData();
-      return [...localEvents, ...mockData].slice(0, limit);
-    }
-
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000); // Increased to 5s
-
-      const response = await fetch(`/api/triggers?limit=${limit}&includeMock=true`, {
-        signal: controller.signal
+      const response = await fetch(`${ORACLE_API_URL}/api/v1/triggers?limit=${limit}`, {
+        signal: AbortSignal.timeout(5000),
       });
-      
-      clearTimeout(timeoutId);
-
-      if (!response.ok) throw new Error('API Response Error');
-      
+      if (!response.ok) throw new Error(`Oracle HTTP ${response.status}`);
       const data = await response.json();
-      this.backendState = 'UP';
-      const remoteEvents = data.events || [];
+      const remoteEvents: TriggerEvent[] = (data.events || []).map(
+        (evt: {
+          id: string;
+          trigger_type: TriggerEvent['triggerType'];
+          zone_id: string;
+          zone_name: string;
+          timestamp: string;
+          data_source: string;
+          threshold_value: number;
+          actual_value: number;
+          status: string;
+          payout_per_worker_inr: number;
+          is_simulated: boolean;
+        }) => ({
+          id: evt.id,
+          triggerType: evt.trigger_type,
+          zoneId: evt.zone_id,
+          timestamp: evt.timestamp,
+          dataSource: evt.data_source,
+          thresholdValue: evt.threshold_value,
+          actualValue: evt.actual_value,
+          status: evt.status === 'TRIGGERED' ? 'ACTIVE' : 'RESOLVED',
+          metadata: {
+            payoutAmount: evt.payout_per_worker_inr,
+            simulation: evt.is_simulated,
+            zoneName: evt.zone_name,
+          },
+        })
+      );
       return [...localEvents, ...remoteEvents].slice(0, limit);
-    } catch (error: any) {
-      this.backendState = 'DOWN';
-      this.lastCheck = Date.now();
-      
-      // Don't spam warnings for timeouts/aborts as they are handled by mock fallback
-      if (error.name !== 'AbortError') {
-        console.warn('TriggerService: Backend unavailable, returning mock fallback data.', error.message || error);
-      }
-      
-      const mockData = this.getMockData();
-      return [...localEvents, ...mockData].slice(0, limit);
+    } catch {
+      const liveFallback = await this.fetchOpenMeteoFallbackEvent();
+      return [...localEvents, ...liveFallback].slice(0, limit);
     }
   }
 
-  /**
-   * Manually trigger a weather and pollution monitoring cycle
-   */
-  static async pollTriggers(): Promise<any> {
-    if (this.backendState === 'DOWN' && Date.now() - this.lastCheck < 60000) {
-      return { message: 'Mock poll executed (offline mode)', results: [], timestamp: new Date().toISOString() };
-    }
-
+  static async getZones(): Promise<MonitoredZoneItem[]> {
     try {
-      const response = await fetch(`/api/triggers/poll`, {
-        method: 'POST',
+      const response = await fetch(`${ORACLE_API_URL}/api/v1/zones`, {
+        signal: AbortSignal.timeout(5000),
       });
-      if (!response.ok) throw new Error('Manual poll failed');
-      return await response.json();
-    } catch (error) {
-      console.warn('TriggerService: Poll failed, returning offline success.', error);
-      return { 
-        message: 'Mock poll executed (offline mode)', 
-        results: [], 
-        timestamp: new Date().toISOString() 
-      };
-    }
-  }
-
-  /**
-   * Fetch all monitored zones
-   */
-  static async getZones(): Promise<any[]> {
-    if (this.backendState === 'DOWN' && Date.now() - this.lastCheck < 60000) {
-      return this.getMockZones();
-    }
-
-    try {
-      const response = await fetch(`/api/triggers/zones`);
-      if (!response.ok) throw new Error('Failed to fetch zones');
+      if (!response.ok) throw new Error(`Oracle HTTP ${response.status}`);
       const data = await response.json();
-      this.backendState = 'UP';
-      return data.zones || [];
-    } catch (error) {
-      this.backendState = 'DOWN';
-      this.lastCheck = Date.now();
-      console.warn('TriggerService: Zones unavailable, returning mock zones.', error);
-      return this.getMockZones();
+      return (data.zones || []).map(
+        (z: { id: string; name: string; city: string; region: string; tier: 'RED' | 'ORANGE' | 'GREEN' }) => ({
+          id: z.id,
+          name: z.name,
+          city: z.city,
+          region: z.region,
+          tier: z.tier,
+          currentRisk: z.tier === 'RED' ? 'High' : z.tier === 'ORANGE' ? 'Medium' : 'Low',
+        })
+      );
+    } catch {
+      return CHENNAI_ZONES.map((z) => ({
+        id: z.id,
+        name: z.name,
+        city: 'Chennai',
+        region: z.region,
+        tier: z.tier,
+        currentRisk: z.tier === 'RED' ? 'High' : z.tier === 'ORANGE' ? 'Medium' : 'Low',
+      }));
     }
   }
 
-  /**
-   * High-fidelity mock zones based on real Chennai flood/risk patterns
-   */
-  private static getMockZones(): any[] {
-    return [
-      // RED ZONES (High Risk)
-      { id: 'CH-RED-01', name: 'Velachery', city: 'Chennai', region: 'South Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-02', name: 'Pallikaranai', city: 'Chennai', region: 'South Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-03', name: 'Madipakkam', city: 'Chennai', region: 'South Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-04', name: 'Perumbakkam', city: 'Chennai', region: 'South Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-05', name: 'Semmencherry', city: 'Chennai', region: 'South Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-06', name: 'Sholinganallur', city: 'Chennai', region: 'South Chennai (OMR)', currentRisk: 'High' },
-      { id: 'CH-RED-07', name: 'Karapakkam', city: 'Chennai', region: 'South Chennai (OMR)', currentRisk: 'High' },
-      { id: 'CH-RED-08', name: 'Thiruvanmiyur', city: 'Chennai', region: 'Coastal South', currentRisk: 'High' },
-      { id: 'CH-RED-09', name: 'Adyar Estuarine Belt', city: 'Chennai', region: 'South Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-10', name: 'Saidapet', city: 'Chennai', region: 'Central-South', currentRisk: 'High' },
-      { id: 'CH-RED-11', name: 'Kotturpuram', city: 'Chennai', region: 'Central-South', currentRisk: 'High' },
-      { id: 'CH-RED-12', name: 'Jafferkhanpet', city: 'Chennai', region: 'Central-South', currentRisk: 'High' },
-      { id: 'CH-RED-13', name: 'Nandambakkam', city: 'Chennai', region: 'Central-South', currentRisk: 'High' },
-      { id: 'CH-RED-14', name: 'Ennore', city: 'Chennai', region: 'North Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-15', name: 'Manali', city: 'Chennai', region: 'North Chennai', currentRisk: 'High' },
-      { id: 'CH-RED-16', name: 'Kolathur', city: 'Chennai', region: 'North Chennai', currentRisk: 'High' },
-      
-      // ORANGE ZONES (Medium Risk)
-      { id: 'CH-ORG-01', name: 'Guindy', city: 'Chennai', region: 'Central-South', currentRisk: 'Medium' },
-      { id: 'CH-ORG-02', name: 'Ambattur', city: 'Chennai', region: 'West Chennai', currentRisk: 'Medium' },
-      { id: 'CH-ORG-03', name: 'Porur', city: 'Chennai', region: 'West Chennai', currentRisk: 'Medium' },
-      { id: 'CH-ORG-04', name: 'Tambaram', city: 'Chennai', region: 'South-West Chennai', currentRisk: 'Medium' },
-      { id: 'CH-ORG-05', name: 'Chrompet', city: 'Chennai', region: 'South-West Chennai', currentRisk: 'Medium' },
-      { id: 'CH-ORG-06', name: 'Perungudi', city: 'Chennai', region: 'South Chennai (OMR)', currentRisk: 'Medium' },
-      { id: 'CH-ORG-07', name: 'Medavakkam', city: 'Chennai', region: 'South Chennai', currentRisk: 'Medium' },
-      { id: 'CH-ORG-08', name: 'Chepauk', city: 'Chennai', region: 'Central-East', currentRisk: 'Medium' },
-      { id: 'CH-ORG-09', name: 'Triplicane', city: 'Chennai', region: 'Central-East', currentRisk: 'Medium' },
-      { id: 'CH-ORG-10', name: 'Mogappair', city: 'Chennai', region: 'North-West Chennai', currentRisk: 'Medium' },
-      
-      // GREEN ZONES (Low Risk)
-      { id: 'CH-GRN-01', name: 'T Nagar', city: 'Chennai', region: 'Central', currentRisk: 'Low' },
-      { id: 'CH-GRN-02', name: 'Anna Nagar Core', city: 'Chennai', region: 'North-West Chennai', currentRisk: 'Low' },
-      { id: 'CH-GRN-03', name: 'Nungambakkam Core', city: 'Chennai', region: 'Central', currentRisk: 'Low' },
-      { id: 'CH-GRN-04', name: 'Alwarpet', city: 'Chennai', region: 'Central-South', currentRisk: 'Low' },
-      { id: 'CH-GRN-05', name: 'Besant Nagar High Ground', city: 'Chennai', region: 'South Coastal', currentRisk: 'Low' },
-      { id: 'CH-GRN-06', name: 'Vadapalani', city: 'Chennai', region: 'Central-West', currentRisk: 'Low' },
-      { id: 'CH-GRN-07', name: 'Ashok Nagar', city: 'Chennai', region: 'Central-West', currentRisk: 'Low' },
-      { id: 'CH-GRN-08', name: 'Kodambakkam', city: 'Chennai', region: 'Central-West', currentRisk: 'Low' },
-      { id: 'CH-GRN-09', name: 'Mylapore Core', city: 'Chennai', region: 'Central-East', currentRisk: 'Low' }
-    ];
-  }
-
-  /**
-   * High-fidelity mock fallback so dashboard doesn't look empty during dev
-   */
-  private static getMockData(): TriggerEvent[] {
-    return [
-      { 
-        id: 'mock-1', 
-        triggerType: 'RAINFALL' as const, 
-        zoneId: 'CH-RED-01', 
-        timestamp: new Date().toISOString(), 
-        dataSource: 'Offline Engine',
-        thresholdValue: 10,
-        actualValue: 24,
-        status: 'ACTIVE' as const,
-        metadata: { payoutAmount: 800, weatherDescription: 'Heavy downpour detected in Velachery corridor' }
-      },
-      { 
-        id: 'mock-2', 
-        triggerType: 'AQI' as const, 
-        zoneId: 'CH-GRN-01', 
-        timestamp: new Date(Date.now() - 3600000).toISOString(), 
-        dataSource: 'Offline Engine',
-        thresholdValue: 100,
-        actualValue: 145,
-        status: 'ACTIVE' as const,
-        metadata: { payoutAmount: 500, weatherDescription: 'Unsafe air quality near T Nagar' }
-      }
-    ];
+  private static async fetchOpenMeteoFallbackEvent(): Promise<TriggerEvent[]> {
+    try {
+      const res = await fetch(
+        'https://api.open-meteo.com/v1/forecast?latitude=12.9813&longitude=80.2209&current=apparent_temperature,precipitation,rain&timezone=Asia%2FKolkata',
+        { signal: AbortSignal.timeout(4000) }
+      );
+      if (!res.ok) return [];
+      const data = await res.json();
+      const rain = Number(data?.current?.rain ?? data?.current?.precipitation ?? 0);
+      const feelsLike = Number(data?.current?.apparent_temperature ?? 34);
+      const events: TriggerEvent[] = [
+        {
+          id: 'open-meteo-velachery-rain',
+          triggerType: 'RAINFALL',
+          zoneId: 'CH-ORG-01',
+          timestamp: new Date().toISOString(),
+          dataSource: 'open-meteo-direct',
+          thresholdValue: 50,
+          actualValue: rain,
+          status: rain > 50 ? 'ACTIVE' : 'RESOLVED',
+          metadata: {
+            payoutAmount: rain > 50 ? 800 : 0,
+            weatherDescription: `Live Chennai Velachery rainfall: ${rain} mm`,
+            zoneName: 'Velachery',
+          },
+        },
+        {
+          id: 'open-meteo-velachery-heat',
+          triggerType: 'HEAT_INDEX',
+          zoneId: 'CH-ORG-01',
+          timestamp: new Date().toISOString(),
+          dataSource: 'open-meteo-direct',
+          thresholdValue: 45,
+          actualValue: feelsLike,
+          status: feelsLike > 45 ? 'ACTIVE' : 'RESOLVED',
+          metadata: {
+            payoutAmount: feelsLike > 45 ? 500 : 0,
+            weatherDescription: `Live Chennai Velachery feels-like: ${feelsLike}°C`,
+            zoneName: 'Velachery',
+          },
+        },
+      ];
+      return events;
+    } catch {
+      return [];
+    }
   }
 }

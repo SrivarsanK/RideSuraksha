@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  rust-oracle:
+    name: Rust Oracle (fmt, clippy, test, release)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/oracle-rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/oracle-rs
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Run Clippy with warnings as errors
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Run unit & integration tests
+        run: cargo test
+      - name: Build release binary
+        run: cargo build --release
+
+  web-portals:
+    name: Next.js Portals (typecheck, lint, test, build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install workspace dependencies
+        run: pnpm install --no-frozen-lockfile
+      - name: Typecheck both Next.js portals
+        run: |
+          pnpm --filter insurer-dashboard typecheck
+          pnpm --filter user-dashboard typecheck
+      - name: Lint both Next.js portals
+        run: |
+          pnpm --filter insurer-dashboard lint
+          pnpm --filter user-dashboard lint
+      - name: Run Vitest unit tests
+        run: |
+          pnpm --filter insurer-dashboard test
+          pnpm --filter user-dashboard test
+      - name: Production build (insurer-dashboard)
+        env:
+          NEXT_PUBLIC_ORACLE_API_URL: https://oracle.ridesuraksha.example
+        run: pnpm --filter insurer-dashboard build
+      - name: Production build (user-dashboard)
+        env:
+          NEXT_PUBLIC_ORACLE_API_URL: https://oracle.ridesuraksha.example
+          NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: pk_test_Y2xlcmsucmlkZXN1cmFrc2hhLmV4YW1wbGUk
+          CLERK_SECRET_KEY: sk_test_ci_placeholder_not_used_at_runtime
+          NEXT_PUBLIC_CONVEX_URL: https://placeholder.convex.cloud
+        run: pnpm --filter user-dashboard build
+
+  docker-image:
+    name: Build Oracle Container Image
+    runs-on: ubuntu-latest
+    needs: [rust-oracle]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build (and push on main) Oracle image
+        uses: docker/build-push-action@v6
+        with:
+          context: services/oracle-rs
+          file: services/oracle-rs/Dockerfile
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ghcr.io/${{ github.repository_owner }}/ridesuraksha-oracle:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

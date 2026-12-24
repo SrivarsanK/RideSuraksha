@@ -49,9 +49,9 @@ export default function SettingsPage() {
     "T-Nagar Hub", "Mylapore Circle", "Anna Nagar Central", "Marina Stretch", "ECR Drive"
   ].filter(z => !currentZones.includes(z));
 
-  // MOCK: In a real app, this would come from clerk publicMetadata
+  const [mountNow] = useState(() => Date.now());
   const lastZoneChange = user?.publicMetadata?.lastZoneChange as string;
-  const daysSinceLastChange = lastZoneChange ? Math.floor((Date.now() - new Date(lastZoneChange).getTime()) / (1000 * 60 * 60 * 24)) : 31;
+  const daysSinceLastChange = lastZoneChange ? Math.floor((mountNow - new Date(lastZoneChange).getTime()) / (1000 * 60 * 60 * 24)) : 31;
   const canChange = daysSinceLastChange >= 30;
 
   const handleZoneChange = () => {

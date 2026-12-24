@@ -4,13 +4,13 @@ import { ZoneReserve } from '@/types';
 import { useDashboardStore } from '@/store/dashboardStore';
 import { CircuitBreakerToggle } from './CircuitBreakerToggle';
 import { cn } from '@/lib/utils';
-import { ShieldCheck, ShieldAlert, ShieldX } from 'lucide-react';
+import { ShieldCheck, ShieldAlert, ShieldX, type LucideIcon } from 'lucide-react';
 
 interface ZoneRowProps {
   zone: ZoneReserve;
 }
 
-const statusConfig: Record<string, { dot: string; text: string; glow: string; icon: any }> = {
+const statusConfig: Record<string, { dot: string; text: string; glow: string; icon: LucideIcon }> = {
   GREEN: {
     dot: 'bg-success',
     glow: 'neon-success',

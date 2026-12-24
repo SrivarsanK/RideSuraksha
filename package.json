@@ -1,24 +1,20 @@
 {
-	"name": "devtrials",
-	"version": "1.0.0",
-	"private": true,
-	"scripts": {
-		"dev": "pnpm --filter web dev",
-		"dev:dashboard": "pnpm --filter insurer-dashboard dev",
-		"build": "pnpm --filter web build",
-		"start": "pnpm --filter web start",
-		"kill-ports": "npx kill-port 3000 3001 3002 3005",
-		"clean": "Get-ChildItem -Path . -Include .next,node_modules,dist -Recurse | Remove-Item -Force -Recurse"
-	},
-	"dependencies": {
-		"@types/pg": "^8.20.0",
-		"convex": "^1.35.1",
-		"next": "16.2.2",
-		"pg": "^8.20.0",
-		"react": "19.2.4",
-		"react-dom": "19.2.4"
-	},
-	"devDependencies": {
-		"next": "16.2.2"
-	}
+  "name": "ridesuraksha",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=22 <27"
+  },
+  "scripts": {
+    "dev:insurer": "pnpm --filter insurer-dashboard dev",
+    "dev:worker": "pnpm --filter user-dashboard dev",
+    "build": "pnpm --filter insurer-dashboard build && pnpm --filter user-dashboard build",
+    "typecheck": "pnpm --filter insurer-dashboard typecheck && pnpm --filter user-dashboard typecheck",
+    "lint": "pnpm --filter insurer-dashboard lint && pnpm --filter user-dashboard lint",
+    "test": "pnpm --filter insurer-dashboard test && pnpm --filter user-dashboard test"
+  },
+  "dependencies": {
+    "convex": "1.52.0"
+  }
 }

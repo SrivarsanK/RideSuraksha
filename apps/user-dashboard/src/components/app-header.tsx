@@ -26,19 +26,25 @@ import { useLanguage } from "@/contexts/LanguageContext";
 import { usePathname, useRouter } from "next/navigation";
 import { DashboardAPI } from "@/lib/api/dashboard";
 
+interface HeaderNotification {
+  id: number;
+  title: string;
+  message: string;
+  time: string;
+  unread: boolean;
+  type: "urgent" | "payout" | "system";
+}
+
 export function AppHeader() {
   const { user } = useUser();
   const isMobile = useIsMobile();
-  const { state } = useSidebar();
-  const isCollapsed = state === "collapsed";
-  const [notifications, setNotifications] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [notifications, setNotifications] = useState<HeaderNotification[]>([]);
 
   useEffect(() => {
     async function fetchNotifications() {
       try {
         const summary = await DashboardAPI.getSummary();
-        const realNotifications: any[] = [];
+        const realNotifications: HeaderNotification[] = [];
         let idCount = 1;
 
         // 1. Add Latest Trigger (as Weather Alert)
@@ -78,10 +84,8 @@ export function AppHeader() {
         }
 
         setNotifications(realNotifications);
-      } catch (err) {
-        console.error("Header: Failed to fetch notifications", err);
-      } finally {
-        setLoading(false);
+      } catch {
+        // retain current alerts on temporary failure
       }
     }
 

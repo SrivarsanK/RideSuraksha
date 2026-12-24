@@ -2,7 +2,11 @@
 
 import { auth, clerkClient } from "@clerk/nextjs/server";
 
-export async function completeOnboarding(onboardingData?: { zones: string[], partner: string }) {
+export async function completeOnboarding(onboardingData?: {
+  zones: string[];
+  partner: string;
+  workerToken?: string;
+}) {
   const { userId } = await auth();
 
   if (!userId) {
@@ -16,10 +20,11 @@ export async function completeOnboarding(onboardingData?: { zones: string[], par
         onboardingComplete: true,
         selectedZones: onboardingData?.zones || [],
         partner: onboardingData?.partner || "",
+        workerToken: onboardingData?.workerToken || "",
       },
     });
     return { success: true };
-  } catch (err) {
+  } catch {
     return { error: "Error updating user metadata" };
   }
 }

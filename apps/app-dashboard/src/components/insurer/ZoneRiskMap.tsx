@@ -1,77 +1,168 @@
 'use client';
 
+import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { MapPin, Globe, ShieldCheck } from 'lucide-react';
+import { MapPin, Globe, ShieldCheck, RefreshCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { getChennaiZonesLive } from '@/services/api';
+import type { LiveZoneTelemetry } from '@/lib/open-meteo-fallback';
+import { CHENNAI_ZONES, type ZoneTier } from '@/data/chennaiZones';
 
-// Critical: ssr:false prevents "window is not defined" crash (ZRM-001)
-const LeafletMapInner = dynamic(
-  () => import('./LeafletMapInner'),
-  {
-    ssr: false,
-    loading: () => (
-      <div className="w-full h-[600px] glass rounded-3xl flex flex-col items-center justify-center border border-white/5 relative overflow-hidden">
-        <div className="absolute inset-0 bg-gradient-to-tr from-primary/5 to-secondary/5 animate-pulse" />
-        <div className="flex flex-col items-center gap-6 text-muted-foreground relative z-10">
-          <div className="size-20 rounded-2xl bg-white/5 flex items-center justify-center shadow-lg border border-white/10">
-            <Globe className="size-10 text-secondary animate-spin-slow" />
-          </div>
-          <div className="space-y-2 text-center">
-             <h4 className="text-xl font-display font-black text-white uppercase tracking-tight">Syncing Oracle Network</h4>
-             <p className="text-[10px] font-black uppercase tracking-[0.2em] opacity-40">Loading Geospatial Data Clusters...</p>
-          </div>
+const LeafletMapInner = dynamic(() => import('./LeafletMapInner'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-[620px] glass rounded-3xl flex flex-col items-center justify-center border border-white/5">
+      <div className="flex flex-col items-center gap-4 text-muted-foreground">
+        <div className="size-16 rounded-2xl bg-white/5 flex items-center justify-center border border-white/10">
+          <Globe className="size-8 text-secondary animate-spin" />
         </div>
+        <p className="text-xs font-black uppercase tracking-[0.2em]">
+          Loading 62 Chennai Parametric Zones...
+        </p>
       </div>
-    ),
-  }
-);
+    </div>
+  ),
+});
+
+function buildOfflineZones(): LiveZoneTelemetry[] {
+  const now = new Date().toISOString();
+  return CHENNAI_ZONES.map((z) => ({
+    id: z.id,
+    name: z.name,
+    region: z.region,
+    city: z.city,
+    tier: z.tier,
+    lat: z.lat,
+    lng: z.lng,
+    issuances_paused: false,
+    sandbox_active_policies: z.sandboxPolicies,
+    sandbox_reserve_lakhs: z.sandboxReserveLakhs,
+    sandbox_liability_lakhs: z.sandboxLiabilityLakhs,
+    weather: {
+      temperature_c: 31.5,
+      apparent_temp_c: 35.2,
+      humidity_percent: 72,
+      rainfall_1h_mm: 0,
+      rainfall_3h_mm: 0,
+      rainfall_24h_forecast_mm: 2,
+      peak_72h_apparent_temp_c: 37,
+      us_aqi: 78,
+      pm2_5: 24,
+      weather_code: 2,
+      data_source: 'offline-baseline',
+      observed_at: now,
+    },
+  }));
+}
 
 export function ZoneRiskMap({ className }: { className?: string }) {
+  const [zones, setZones] = useState<LiveZoneTelemetry[]>(() => buildOfflineZones());
+  const [oracleSource, setOracleSource] = useState<string>('loading');
+  const [tierFilter, setTierFilter] = useState<'ALL' | ZoneTier>('ALL');
+  const [refreshing, setRefreshing] = useState(false);
+
+  const loadZones = async () => {
+    setRefreshing(true);
+    try {
+      const resp = await getChennaiZonesLive();
+      if (resp.zones.length > 0) {
+        setZones(resp.zones);
+        setOracleSource(resp.oracle_source);
+      }
+    } catch {
+      setOracleSource('offline-baseline');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    getChennaiZonesLive()
+      .then((resp) => {
+        if (active && resp.zones.length > 0) {
+          setZones(resp.zones);
+          setOracleSource(resp.oracle_source);
+        }
+      })
+      .catch(() => {
+        if (active) setOracleSource('offline-baseline');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const counts = {
+    ALL: zones.length,
+    RED: zones.filter((z) => z.tier === 'RED').length,
+    ORANGE: zones.filter((z) => z.tier === 'ORANGE').length,
+    GREEN: zones.filter((z) => z.tier === 'GREEN').length,
+  };
+
   return (
-    <div className={cn("glass-strong card-glow rounded-3xl border border-white/5 p-8 relative overflow-hidden group flex flex-col", className)}>
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_top_right,rgba(0,216,255,0.05)_0%,transparent_50%)] pointer-events-none" />
-      
-      <header className="flex flex-col md:flex-row items-center justify-between mb-8 relative z-10 gap-6 shrink-0">
+    <div
+      className={cn(
+        'glass-strong card-glow rounded-3xl border border-white/5 p-6 md:p-8 relative overflow-hidden flex flex-col',
+        className
+      )}
+    >
+      <header className="flex flex-col lg:flex-row items-start lg:items-center justify-between mb-6 relative z-10 gap-4 shrink-0">
         <div className="flex items-center gap-4">
-            <div className="size-12 rounded-xl bg-primary/10 flex items-center justify-center shadow-lg neon-primary">
-                <MapPin className="size-7 text-primary" />
-            </div>
-            <div>
-                <h3 className="text-2xl font-display font-black text-white uppercase tracking-tight leading-none">Operational Map</h3>
-                <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest mt-2 opacity-50">Real-time Risk Topography</p>
-            </div>
+          <div className="size-12 rounded-xl bg-primary/10 flex items-center justify-center shadow-lg neon-primary">
+            <MapPin className="size-6 text-primary" />
+          </div>
+          <div>
+            <h3 className="text-2xl font-display font-black text-white uppercase tracking-tight leading-none">
+              Chennai 62-Zone Risk Map
+            </h3>
+            <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest mt-1.5 opacity-60">
+              Live Open-Meteo Weather + US AQI Telemetry
+            </p>
+          </div>
         </div>
-        
-        <div className="flex items-center gap-6 bg-white/[0.03] px-6 py-2.5 rounded-2xl border border-white/5">
-            <div className="flex items-center gap-2 group cursor-help">
-                <div className="size-2 rounded-full bg-success neon-success" />
-                <span className="text-[9px] font-black uppercase tracking-widest text-white/40 group-hover:text-success transition-colors">Stable</span>
-            </div>
-            <div className="flex items-center gap-2 group cursor-help">
-                <div className="size-2 rounded-full bg-warning neon-warning animate-pulse" />
-                <span className="text-[9px] font-black uppercase tracking-widest text-white/40 group-hover:text-warning transition-colors">Heightened</span>
-            </div>
-            <div className="flex items-center gap-2 group cursor-help">
-                <div className="size-2 rounded-full bg-danger neon-danger animate-pulse-red" />
-                <span className="text-[9px] font-black uppercase tracking-widest text-white/40 group-hover:text-danger transition-colors">Intervention</span>
-            </div>
-            <div className="w-px h-3 bg-white/10" />
-            <div className="flex items-center gap-2">
-                <ShieldCheck className="size-3.5 text-secondary opacity-60" />
-                <span className="text-[9px] font-black uppercase tracking-widest text-secondary">Secured</span>
-            </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {(['ALL', 'RED', 'ORANGE', 'GREEN'] as const).map((tier) => (
+            <button
+              key={tier}
+              type="button"
+              onClick={() => setTierFilter(tier)}
+              className={cn(
+                'px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border transition-all',
+                tierFilter === tier
+                  ? 'bg-primary text-white border-primary'
+                  : 'bg-white/[0.03] text-white/60 border-white/10 hover:text-white'
+              )}
+            >
+              {tier} ({counts[tier]})
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={loadZones}
+            disabled={refreshing}
+            className="px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border border-white/10 bg-white/[0.04] text-secondary hover:bg-secondary/10 flex items-center gap-1.5"
+          >
+            <RefreshCcw className={cn('size-3', refreshing && 'animate-spin')} />
+            Refresh
+          </button>
         </div>
       </header>
 
-      <div className="rounded-2xl overflow-hidden border border-white/5 shadow-2xl relative flex-1">
-        <LeafletMapInner />
+      <div className="rounded-2xl overflow-hidden border border-white/5 shadow-2xl relative flex-1 min-h-[620px]">
+        <LeafletMapInner zones={zones} tierFilter={tierFilter} />
       </div>
 
-      <footer className="mt-6 flex items-center justify-between shrink-0">
-         <p className="text-[10px] font-bold text-muted-foreground/40 uppercase tracking-widest italic flex items-center gap-2">
-           <Globe className="size-3" />
-           Geo-Spatial Synchronization Active Across Mumbai, Delhi, Chennai
-         </p>
+      <footer className="mt-4 flex flex-wrap items-center justify-between gap-4 shrink-0">
+        <p className="text-[10px] font-bold text-muted-foreground/60 uppercase tracking-widest flex items-center gap-2">
+          <Globe className="size-3 text-secondary" />
+          Telemetry Source: <span className="text-white">{oracleSource}</span>
+        </p>
+        <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-secondary">
+          <ShieldCheck className="size-3.5" />
+          IRDAI Sandbox Read-Only View
+        </div>
       </footer>
     </div>
   );
