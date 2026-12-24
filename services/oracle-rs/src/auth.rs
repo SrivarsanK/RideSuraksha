@@ -7,7 +7,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::error::ApiError;
 
@@ -58,6 +58,9 @@ struct ClerkClaims {
     role: Option<String>,
     #[serde(default)]
     org_role: Option<String>,
+    /// Clerk session token v2 organization object (`o.rol`).
+    #[serde(default)]
+    o: Option<Value>,
     #[serde(default)]
     public_metadata: Option<Value>,
     #[serde(default)]
@@ -67,6 +70,7 @@ struct ClerkClaims {
 struct CachedJwks {
     keys: HashMap<String, DecodingKey>,
     fetched_at: Instant,
+    last_miss_refresh_at: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -76,10 +80,12 @@ pub struct ClerkJwtVerifier {
     audience: Option<String>,
     http: Client,
     cache: Arc<RwLock<Option<CachedJwks>>>,
+    refresh_lock: Arc<Mutex<()>>,
     static_keys: Option<Arc<HashMap<String, DecodingKey>>>,
 }
 
 const JWKS_TTL: Duration = Duration::from_secs(300);
+const UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(30);
 
 impl ClerkJwtVerifier {
     pub fn new(
@@ -99,6 +105,7 @@ impl ClerkJwtVerifier {
             audience,
             http,
             cache: Arc::new(RwLock::new(None)),
+            refresh_lock: Arc::new(Mutex::new(())),
             static_keys: None,
         })
     }
@@ -115,12 +122,15 @@ impl ClerkJwtVerifier {
             audience,
             http: Client::new(),
             cache: Arc::new(RwLock::new(None)),
+            refresh_lock: Arc::new(Mutex::new(())),
             static_keys: Some(Arc::new(parsed)),
         })
     }
 
+    /// Remote Clerk auth is active only when BOTH JWKS URL and expected issuer are configured,
+    /// ensuring `iss` validation is never silently skipped.
     pub fn is_configured(&self) -> bool {
-        self.jwks_url.is_some() || self.static_keys.is_some()
+        (self.jwks_url.is_some() && self.issuer.is_some()) || self.static_keys.is_some()
     }
 
     pub async fn verify_headers(
@@ -190,6 +200,10 @@ impl ClerkJwtVerifier {
         validation.leeway = 30;
         if let Some(iss) = &self.issuer {
             validation.set_issuer(&[iss]);
+        } else if self.static_keys.is_none() {
+            return Err(ApiError::Unauthorized(
+                "CLERK_ISSUER is required for remote Clerk JWT verification".to_string(),
+            ));
         }
         if let Some(aud) = &self.audience {
             validation.set_audience(&[aud]);
@@ -221,21 +235,54 @@ impl ClerkJwtVerifier {
             let guard = self.cache.read().await;
             if let Some(cached) = guard.as_ref()
                 && cached.fetched_at.elapsed() < JWKS_TTL
-                && let Some(key) = cached.keys.get(kid)
             {
-                return Ok(key.clone());
+                if let Some(key) = cached.keys.get(kid) {
+                    return Ok(key.clone());
+                }
+                if cached
+                    .last_miss_refresh_at
+                    .is_some_and(|ts| ts.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN)
+                {
+                    return Err(ApiError::Unauthorized(
+                        "JWT signing key not present in JWKS".to_string(),
+                    ));
+                }
+            }
+        }
+
+        // Coalesce concurrent JWKS refreshes and apply bounded cooldown on unknown kid misses.
+        let _refresh_guard = self.refresh_lock.lock().await;
+        {
+            let guard = self.cache.read().await;
+            if let Some(cached) = guard.as_ref()
+                && cached.fetched_at.elapsed() < JWKS_TTL
+            {
+                if let Some(key) = cached.keys.get(kid) {
+                    return Ok(key.clone());
+                }
+                if cached
+                    .last_miss_refresh_at
+                    .is_some_and(|ts| ts.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN)
+                {
+                    return Err(ApiError::Unauthorized(
+                        "JWT signing key not present in JWKS".to_string(),
+                    ));
+                }
             }
         }
 
         let fresh = self.fetch_remote_jwks().await?;
+        let now = Instant::now();
         let resolved = fresh.get(kid).cloned().ok_or_else(|| {
             ApiError::Unauthorized("JWT signing key not present in JWKS".to_string())
         });
+        let last_miss_refresh_at = if resolved.is_err() { Some(now) } else { None };
 
         let mut guard = self.cache.write().await;
         *guard = Some(CachedJwks {
             keys: fresh,
-            fetched_at: Instant::now(),
+            fetched_at: now,
+            last_miss_refresh_at,
         });
 
         resolved
@@ -289,6 +336,11 @@ fn extract_role(claims: &ClerkClaims) -> UserRole {
     let candidates = [
         claims.role.as_deref(),
         claims.org_role.as_deref(),
+        claims
+            .o
+            .as_ref()
+            .and_then(|v| v.get("rol"))
+            .and_then(Value::as_str),
         claims
             .public_metadata
             .as_ref()

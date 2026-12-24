@@ -201,7 +201,7 @@ pub fn build_global_reserve_health(
         let reading = readings.get(zone.id);
         let rain_24h = reading.map_or(0.0, |r| r.rainfall_24h_forecast_mm);
         let heat = reading.map_or(35.0, |r| r.apparent_temp_c);
-        let aqi = reading.map_or(80.0, |r| r.us_aqi);
+        let aqi = reading.and_then(|r| r.us_aqi).unwrap_or(0.0);
 
         let hazard_factor = (rain_24h / 65.0)
             .max((heat - 36.0).max(0.0) / 10.0)
@@ -299,19 +299,22 @@ pub fn build_72hr_forecast(
             let reading = readings.get(zone.id);
             let rain = reading.map_or(0.0, |r| r.rainfall_24h_forecast_mm);
             let heat = reading.map_or(36.0, |r| r.peak_72h_apparent_temp_c);
-            let aqi = reading.map_or(85.0, |r| r.us_aqi);
+            let aqi_opt = reading.and_then(|r| r.us_aqi);
 
             let rain_ratio = rain / 65.0;
             let heat_ratio = (heat - 32.0).max(0.0) / 13.0;
-            let aqi_ratio = aqi / 300.0;
+            let aqi_ratio = aqi_opt.map_or(0.0, |v| v / 300.0);
 
             let (dominant_trigger, max_ratio) =
                 if rain_ratio >= heat_ratio && rain_ratio >= aqi_ratio {
                     (format!("Rainfall ({rain:.1}mm/24h)"), rain_ratio)
-                } else if heat_ratio >= aqi_ratio {
+                } else if heat_ratio >= aqi_ratio || aqi_opt.is_none() {
                     (format!("Heat Index ({heat:.1}°C)"), heat_ratio)
                 } else {
-                    (format!("Air Quality (AQI {aqi:.0})"), aqi_ratio)
+                    (
+                        format!("Air Quality (AQI {:.0})", aqi_opt.unwrap_or(0.0)),
+                        aqi_ratio,
+                    )
                 };
 
             let risk_status =
@@ -346,7 +349,6 @@ pub fn build_72hr_forecast(
         b.predicted_payout_lakhs
             .total_cmp(&a.predicted_payout_lakhs)
     });
-    forecasts.truncate(12);
     forecasts
 }
 

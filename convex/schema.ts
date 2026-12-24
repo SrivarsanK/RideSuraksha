@@ -86,7 +86,8 @@ export default defineSchema({
   zones: defineTable({
     slug: v.string(),
     name: v.string(),
-    tier: v.string(), // RED, ORANGE, GREEN
+    // Optional during staged migration so pre-existing zone documents validate before backfill.
+    tier: v.optional(v.string()), // RED, ORANGE, GREEN
     geometry: v.any(),
     activeTriggers: v.array(v.string()),
   }).index("by_slug", ["slug"]),

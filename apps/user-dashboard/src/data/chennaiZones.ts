@@ -85,17 +85,56 @@ const TIER_WEIGHT_INR: Record<ZoneTier, number> = {
   GREEN: 5,
 };
 
+export interface SandboxPricingInputs {
+  rainfall7dMm?: number;
+  aqiLevel?: number;
+  cycloneInForecast?: boolean;
+  isMonsoonSeason?: boolean;
+}
+
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
 /**
- * Deterministic sandbox premium estimator matching Rust `services/oracle-rs/src/pricing.rs`.
+ * Deterministic sandbox premium estimator with exact parity to Rust `services/oracle-rs/src/pricing.rs`.
  */
-export function estimateSandboxPremium(zoneIds: readonly string[], days: number): number {
+export function estimateSandboxPremium(
+  zoneIds: readonly string[],
+  days: number,
+  inputs: SandboxPricingInputs = {}
+): number {
   const weight = zoneIds.reduce((sum, id) => {
     const zone = CHENNAI_ZONES.find((z) => z.id === id);
     return sum + (zone ? TIER_WEIGHT_INR[zone.tier] : 5);
   }, 0);
-  const multiplier = days <= 1 ? 1.0 : days === 2 ? 1.25 : days === 3 ? 1.5 : 2.15;
+
+  const durationMultiplier =
+    days <= 1
+      ? 1.0
+      : days === 2
+        ? 1.25
+        : days === 3
+          ? 1.5
+          : days <= 7
+            ? 2.15
+            : days <= 14
+              ? 3.6
+              : 5.5;
+
+  const rain7d = Math.min(Math.max(inputs.rainfall7dMm ?? 0, 0), 300);
+  const aqiExcess = Math.min(Math.max((inputs.aqiLevel ?? 0) - 100, 0), 400);
+  const rainLoad = (rain7d / 300) * 0.25;
+  const aqiLoad = (aqiExcess / 400) * 0.15;
+  const cycloneLoad = inputs.cycloneInForecast ? 0.2 : 0;
+  const monsoonLoad = inputs.isMonsoonSeason ? 0.1 : 0;
+  const weatherLoadingFactor = round2(
+    Math.min(Math.max(1 + rainLoad + aqiLoad + cycloneLoad + monsoonLoad, 1.0), 1.65)
+  );
+
+  const rawFinal = weight * durationMultiplier * weatherLoadingFactor;
   const cap = days <= 3 ? 50 : 159;
-  return Math.min(cap, Math.round(weight * multiplier));
+  return round2(Math.min(rawFinal, cap));
 }
 
 /**

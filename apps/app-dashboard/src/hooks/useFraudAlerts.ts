@@ -10,33 +10,63 @@ const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK === 'true';
 export function useFraudAlerts() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [authRequired, setAuthRequired] = useState(false);
   const [alerts, setAlerts] = useState<FraudAlert[]>([]);
-  const addFraudAlert = useDashboardStore((s) => s.addFraudAlert);
+  const setFraudAlerts = useDashboardStore((s) => s.setFraudAlerts);
+  const insurerBearerToken = useDashboardStore((s) => s.insurerBearerToken);
+  const refreshVersion = useDashboardStore((s) => s.refreshVersion);
 
   useEffect(() => {
+    let active = true;
     async function fetchData() {
+      setLoading(true);
       try {
         if (USE_MOCK) {
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 400));
           const { mockFraudAlerts } = await import('@/data/mock/fraud');
+          if (!active) return;
+          setAuthRequired(false);
+          setError(null);
           setAlerts(mockFraudAlerts);
-          mockFraudAlerts.forEach((a) => addFraudAlert(a));
-        } else {
-          const data = await getFlaggedClaims();
-          setAlerts(data);
-          data.forEach((a) => addFraudAlert(a));
+          setFraudAlerts(mockFraudAlerts);
+          return;
         }
-      } catch {
-        const { mockFraudAlerts } = await import('@/data/mock/fraud');
-        setAlerts(mockFraudAlerts);
-        mockFraudAlerts.forEach((a) => addFraudAlert(a));
-        setError('Using fallback data');
+
+        const token = insurerBearerToken.trim();
+        if (!token) {
+          if (!active) return;
+          setAuthRequired(true);
+          setError(null);
+          setAlerts([]);
+          setFraudAlerts([]);
+          return;
+        }
+
+        const data = await getFlaggedClaims(token);
+        if (!active) return;
+        const activeItems = data.filter(
+          (item) => item.status === 'PENDING_REVIEW' || item.status === 'INVESTIGATING'
+        );
+        setAuthRequired(false);
+        setError(null);
+        setAlerts(activeItems);
+        setFraudAlerts(activeItems);
+      } catch (err) {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Unable to authenticate with Rust Oracle fraud queue';
+        setAuthRequired(false);
+        setError(msg);
+        setAlerts([]);
+        setFraudAlerts([]);
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     fetchData();
-  }, [addFraudAlert]);
+    return () => {
+      active = false;
+    };
+  }, [setFraudAlerts, insurerBearerToken, refreshVersion]);
 
-  return { alerts, loading, error };
+  return { alerts, loading, error, authRequired };
 }

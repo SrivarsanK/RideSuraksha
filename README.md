@@ -48,11 +48,11 @@ Next.js 16.5 / React 19.3 / Leaflet        Next.js 16.5 / Clerk 7 / Convex 1.52
 | `GET` | `/api/v1/zones/{id}` | Single zone snapshot by ID or locality name |
 | `GET` | `/api/v1/triggers` | Trigger gauges and recent live/sandbox parametric events |
 | `GET` | `/api/v1/reserves/global` | Global & Chennai corridor sandbox solvency and reserve health |
-| `GET` | `/api/v1/forecast/72hr` | Top 12 elevated corridors over next 72 hours from Open-Meteo forecast |
+| `GET` | `/api/v1/forecast/72hr` | All 62 Chennai corridor hazard projections over the next 72 hours from Open-Meteo |
 | `GET` | `/api/v1/analytics/loss-ratio` | 30-day deterministic loss-ratio telemetry |
 | `POST` | `/api/v1/pricing/quote` | Deterministic actuarial premium quote (sandbox estimate) |
 | `POST` | `/api/v1/fraud/evaluate` | Anti-spoofing rule evaluator (`ERR_01`..`ERR_04` + Haversine distance) |
-| `GET` | `/api/v1/stream` | One-way Server-Sent Events stream (`oracle:connected`, `oracle:poll`, `trigger:fired`, `zone:status`) |
+| `GET` | `/api/v1/stream` | One-way public SSE telemetry stream (`oracle:connected`, `oracle:poll`, `trigger:fired`, anonymous `zone:status`) |
 
 ### Protected Insurer / Admin Mutations (Clerk RS256 Bearer JWT + `INSURER`/`ADMIN` Role Required)
 | Method | Path | Purpose |
@@ -74,9 +74,22 @@ cd services/oracle-rs
 cargo test
 PORT=8080 cargo run --release
 ```
-Open-Meteo weather and air-quality polling requires **zero API keys**. Set `CLERK_JWKS_URL` and `CLERK_ISSUER` to enable authenticated insurer/admin mutations (mutations fail closed with `401 Unauthorized` when unset).
+Open-Meteo weather and air-quality polling requires **zero API keys**. Set both `CLERK_JWKS_URL` and `CLERK_ISSUER` to enable authenticated insurer/admin mutations (mutations fail closed with `401 Unauthorized` when either is unset). Accepted Clerk role claims for `INSURER` / `ADMIN` access are `role`, `org_role`, Clerk v2 `o.rol`, `public_metadata.role`, and `metadata.role`.
+
+State durability and proxy settings:
+- `STATE_DIR` (default `./data`, `/data` in Docker): fsynced append-only JSONL ledger storing sandbox payout receipts, non-evicting audit entries, paused corridors, and fraud decisions across restarts.
+- `TRUST_PROXY=true` + `TRUSTED_PROXY_HOPS=1`: walks `X-Forwarded-For` from the right so spoofed client headers cannot bypass per-IP rate limits.
 
 ### 2. Run the Web Portals
+Before starting `apps/user-dashboard`, configure its required Clerk and Convex environment variables in `apps/user-dashboard/.env.local`:
+```bash
+NEXT_PUBLIC_ORACLE_API_URL=http://localhost:8080
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+CLERK_SECRET_KEY=sk_test_...
+NEXT_PUBLIC_CONVEX_URL=https://<your-deployment>.convex.cloud
+```
+For `apps/app-dashboard`, set `NEXT_PUBLIC_ORACLE_API_URL=http://localhost:8080` (optional; keyless Open-Meteo fallback keeps the 62-zone map live without it).
+
 ```bash
 pnpm install
 # B2B Insurer Risk-Map & IRDAI Sandbox Console (http://localhost:3001)
@@ -98,5 +111,8 @@ pnpm build
 ```
 
 ## Deployment
-- **Rust Oracle:** Deploy `services/oracle-rs/Dockerfile` via `render.yaml` on Render Free Tier (512 MB RAM) or Fly.io with `CORS_ORIGINS`, `CLERK_JWKS_URL`, and `CLERK_ISSUER`.
-- **Web Portals:** Deploy `apps/app-dashboard` and `apps/user-dashboard` independently on Vercel Hobby with `NEXT_PUBLIC_ORACLE_API_URL` pointing to the deployed Rust oracle. Both portals also support keyless direct Open-Meteo fallback for immediate sandbox demos.
+- **Rust Oracle:** Deploy `services/oracle-rs/Dockerfile` via `render.yaml` on Render Free Tier (512 MB RAM) or Fly.io with `CORS_ORIGINS`, `CLERK_JWKS_URL`, `CLERK_ISSUER`, and `TRUSTED_PROXY_HOPS` matching your ingress proxy chain. Mount a persistent disk at `STATE_DIR=/data` so sandbox payouts and append-only audit logs survive container restarts.
+- **Convex Staged Migration (Existing Deployments):** Before pushing the tightened schema to a pre-existing Convex deployment containing legacy KYC/onboarding records, run `npx convex run migrations:stripLegacyUserFields` and `npx convex run migrations:backfillZoneTiers` to scrub deprecated fields (`aadhar`, `partnerId`, `mobile`, `upiId`, `pancardStorageId`, `selfieStorageId`) and backfill `zones.tier`.
+- **Web Portals:** Deploy `apps/app-dashboard` and `apps/user-dashboard` independently on Vercel Hobby:
+  - `apps/app-dashboard`: set `NEXT_PUBLIC_ORACLE_API_URL` (keyless Open-Meteo fallback also works for standalone map previews).
+  - `apps/user-dashboard`: set `NEXT_PUBLIC_ORACLE_API_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and your real `NEXT_PUBLIC_CONVEX_URL` deployment URL.

@@ -133,7 +133,7 @@ export default function LandingPage() {
         
         <div className="inline-flex items-center gap-2.5 glass rounded-full px-5 py-2 text-[10px] font-bold uppercase tracking-[0.1em] text-secondary mb-8">
           <ShieldCheck size={14} className="text-secondary animate-pulse" />
-          <span>IRDAI REGULATORY SANDBOX · BILINGUAL EN / தமிழ் COMPANION</span>
+          <span><Translate text="landing.sandboxBadge" /></span>
         </div>
         
         <h1 className="font-display font-black text-5xl sm:text-7xl md:text-8xl tracking-tighter leading-[0.85] text-white max-w-4xl mb-6 uppercase">
@@ -146,26 +146,26 @@ export default function LandingPage() {
         <div className="h-1.5 w-32 bg-primary rounded-full shadow-[0_0_20px_rgba(255,70,37,0.6)] mb-6" />
         
         <p className="text-lg md:text-xl text-white/60 max-w-2xl mb-12 leading-relaxed">
-          <Translate text="Live Open-Meteo rainfall, heat-index, and US AQI monitoring across all 62 Chennai corridors with transparent parametric sandbox simulation. Zero retail premiums charged." />
+          <Translate text="landing.heroDescription" />
         </p>
 
         <div className="flex flex-wrap justify-center gap-4 mb-12">
           <div className="flex items-center gap-2 glass-subtle px-5 py-2.5 rounded-full">
             <ShieldCheck className="w-5 h-5 text-fs-green" />
             <span className="text-[11px] font-black uppercase tracking-widest text-white/80">
-              62 Chennai Zones Monitored
+              <Translate text="landing.pillZones" />
             </span>
           </div>
           <div className="flex items-center gap-2 glass-subtle px-5 py-2.5 rounded-full">
             <Banknote className="w-5 h-5 text-fs-yellow" />
             <span className="text-[11px] font-black uppercase tracking-widest text-white/80">
-              IRDAI Sandbox Mode (₹0 Real Billing)
+              <Translate text="landing.pillSandbox" />
             </span>
           </div>
           <div className="flex items-center gap-2 glass-subtle px-5 py-2.5 rounded-full">
             <Smartphone className="w-5 h-5 text-secondary" />
             <span className="text-[11px] font-black uppercase tracking-widest text-white/80">
-              Zero Aadhaar / Zero PII Stored
+              <Translate text="landing.pillNoGovtId" />
             </span>
           </div>
         </div>
@@ -394,35 +394,36 @@ export default function LandingPage() {
         <div className="container mx-auto max-w-6xl">
           <div className="text-center mb-16">
             <div className="flex items-center justify-center gap-3 text-secondary font-black uppercase tracking-[0.2em] text-[11px] mb-4">
-              <span>SANDBOX TRIGGER EXAMPLES</span>
+              <span><Translate text="landing.examplesEyebrow" /></span>
             </div>
             <h2 className="font-display font-black text-3xl md:text-6xl text-white tracking-tight uppercase">
-              Deterministic <span className="text-primary italic">Rules.</span>
+              <Translate text="landing.examplesTitleLead" />{" "}
+              <span className="text-primary italic"><Translate text="landing.examplesTitleAccent" /></span>
             </h2>
           </div>
 
           <div className="grid md:grid-cols-3 gap-6">
             {[
               {
-                text: "Heavy Rainfall Trigger: 3-hour precipitation > 50mm across Red/Orange Chennai corridors triggers ₹800 simulated sandbox disbursement.",
-                author: "Rainfall Oracle",
-                platform: "Open-Meteo Live",
-                city: "Velachery / OMR",
-                logo: "/logos/swiggy.png"
+                textKey: "landing.scenarioRainDesc",
+                authorKey: "landing.scenarioRainAuthor",
+                metaKey: "landing.scenarioRainMeta",
+                logo: "/logos/swiggy.png",
+                alt: "Swiggy"
               },
               {
-                text: "Extreme Heat Trigger: Apparent feels-like temperature > 45°C sustained during peak delivery hours triggers ₹500 sandbox credit.",
-                author: "Heat Index Oracle",
-                platform: "Open-Meteo Live",
-                city: "Guindy / T Nagar",
-                logo: "/logos/zomato.png"
+                textKey: "landing.scenarioHeatDesc",
+                authorKey: "landing.scenarioHeatAuthor",
+                metaKey: "landing.scenarioHeatMeta",
+                logo: "/logos/zomato.png",
+                alt: "Zomato"
               },
               {
-                text: "Air Quality Trigger: US AQI > 300 hazardous threshold triggers ₹600 sandbox payout after ERR_01-ERR_04 anti-spoofing verification.",
-                author: "AQI + Anti-Spoof",
-                platform: "Rust 1.97 Core",
-                city: "North Chennai",
-                logo: "/logos/uber.svg"
+                textKey: "landing.scenarioAqiDesc",
+                authorKey: "landing.scenarioAqiAuthor",
+                metaKey: "landing.scenarioAqiMeta",
+                logo: "/logos/uber.svg",
+                alt: "Uber"
               }
             ].map((st, i) => (
               <div key={i} className="glass-subtle card-glow p-8 rounded-3xl flex flex-col justify-between border-white/[0.05] hover:border-white/[0.1] transition-all hover:translate-y-[-4px] duration-300">
@@ -431,16 +432,16 @@ export default function LandingPage() {
                     {[...Array(5)].map((_, j) => <Star key={j} className="w-5 h-5 fill-current" />)}
                   </div>
                   <p className="text-white/80 text-base leading-relaxed mb-8">
-                    {st.text}
+                    <Translate text={st.textKey} />
                   </p>
                 </div>
                 <div className="flex items-center gap-4">
                   <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center p-2.5 overflow-hidden shadow-lg">
-                    <img src={st.logo} alt={st.platform} className="w-full h-full object-contain" />
+                    <img src={st.logo} alt={st.alt} className="w-full h-full object-contain" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white">{st.author}</h4>
-                    <p className="text-sm text-white/50">{st.platform} · {st.city}</p>
+                    <h4 className="font-bold text-white"><Translate text={st.authorKey} /></h4>
+                    <p className="text-sm text-white/50"><Translate text={st.metaKey} /></p>
                   </div>
                 </div>
               </div>
@@ -456,21 +457,21 @@ export default function LandingPage() {
          
          <div className="container mx-auto max-w-4xl relative z-10 text-center">
             <h2 className="font-display font-black text-4xl md:text-6xl text-white mb-6 tracking-tight uppercase">
-              Live Chennai Weather Oracle. <br className="hidden md:block"/>
-              Built for IRDAI Sandbox Pilots.
+              <Translate text="landing.ctaHeadingLine1" /> <br className="hidden md:block"/>
+              <Translate text="landing.ctaHeadingLine2" />
             </h2>
             <p className="text-xl text-white/70 mb-10 max-w-2xl mx-auto">
-              Test bilingual EN/TA worker onboarding, 62-zone weather alerts, and zero-PII parametric simulation.
+              <Translate text="landing.ctaSubtitle" />
             </p>
             
             <Link href="/sign-up">
               <Button className="h-16 px-12 text-sm bg-primary hover:bg-primary/90 active:scale-95 transition-all text-white rounded-2xl font-bold uppercase shadow-[0_10px_30px_rgba(255,70,37,0.45)] hover:scale-105 border-none">
-                Launch Sandbox Companion <ArrowDown className="w-5 h-5 ml-2 -rotate-90" />
+                <Translate text="landing.ctaButton" /> <ArrowDown className="w-5 h-5 ml-2 -rotate-90" />
               </Button>
             </Link>
             
             <p className="mt-6 text-xs text-amber-300/80 uppercase tracking-widest font-bold">
-              IRDAI Regulatory Sandbox Demo — Not an IRDAI-licensed retail insurance product. No real money charged.
+              <Translate text="landing.ctaDisclaimer" />
             </p>
          </div>
       </section>
@@ -486,12 +487,12 @@ export default function LandingPage() {
               <span className="text-2xl font-display font-black tracking-tight uppercase">Ride<span className="text-primary italic">Suraksha</span></span>
             </div>
             <p className="text-white/40 text-sm">
-              B2B Parametric Risk-Map, Weather Oracle &amp; IRDAI Sandbox Companion (EN/TA).
+              <Translate text="landing.footerSummary" />
             </p>
           </div>
           
           <div className="text-white/40 text-xs flex items-center gap-2">
-            Parametric Sandbox Demo · Zero Aadhaar / PAN Stored
+            <Translate text="landing.footerPrivacy" />
           </div>
         </div>
       </footer>

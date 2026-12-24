@@ -1,10 +1,10 @@
 "use client";
 
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { Translate } from "@/components/ui/translate";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Search, MapPin, AlertTriangle, ArrowRight } from "lucide-react";
+import { Search, MapPin, AlertTriangle, ArrowRight, PauseCircle } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { CHENNAI_ZONES, type ChennaiZone } from "@/data/chennaiZones";
 
@@ -15,6 +15,9 @@ interface ZoneSelectionStepProps {
 }
 
 const SORTED_ZONES = [...CHENNAI_ZONES].sort((a, b) => a.name.localeCompare(b.name));
+const ORACLE_API_URL = (
+  process.env.NEXT_PUBLIC_ORACLE_API_URL || "http://localhost:8080"
+).replace(/\/$/, "");
 
 export function ZoneSelectionStep({
   onNext,
@@ -22,9 +25,35 @@ export function ZoneSelectionStep({
   initialSelected = [],
 }: ZoneSelectionStepProps) {
   const [selectedZones, setSelectedZones] = useState<string[]>(initialSelected);
+  const [pausedZoneIds, setPausedZoneIds] = useState<Set<string>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState("");
 
+  useEffect(() => {
+    let active = true;
+    fetch(`${ORACLE_API_URL}/api/v1/zones`, { signal: AbortSignal.timeout(4000) })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !Array.isArray(data?.zones)) return;
+        const paused = new Set<string>(
+          data.zones
+            .filter((z: { id?: string; issuances_paused?: boolean }) => z?.issuances_paused && z?.id)
+            .map((z: { id: string }) => z.id)
+        );
+        setPausedZoneIds(paused);
+        if (paused.size > 0) {
+          setSelectedZones((prev) => prev.filter((id) => !paused.has(id)));
+        }
+      })
+      .catch(() => {
+        // Standalone offline fallback
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const toggleZone = (id: string) => {
+    if (pausedZoneIds.has(id)) return;
     setSelectedZones((prev) => {
       if (prev.includes(id)) {
         return prev.filter((zId) => zId !== id);
@@ -81,10 +110,19 @@ export function ZoneSelectionStep({
         <h2 className="text-3xl font-display font-black text-white tracking-tight uppercase">
           <Translate text="Coverage Zones" /> <br />
           <span className="text-muted-foreground/80 font-bold italic normal-case text-lg tracking-normal">
-            <Translate text="Select 1 to 3 Chennai corridors (62 zones)" />
+            <Translate text="onboarding.primaryWorkZones" />
           </span>
         </h2>
       </div>
+
+      {pausedZoneIds.size > 0 && (
+        <div className="flex items-center gap-3 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-200">
+          <PauseCircle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            <Translate text="onboarding.pausedCorridorNote" />
+          </span>
+        </div>
+      )}
 
       <div className="flex items-center gap-3 overflow-x-auto pb-4 pt-4 px-2 scrollbar-none min-h-[60px]">
         <AnimatePresence mode="popLayout">
@@ -94,7 +132,7 @@ export function ZoneSelectionStep({
               animate={{ opacity: 1 }}
               className="text-[10px] font-black text-muted-foreground/60 uppercase tracking-[0.3em] pl-4 italic"
             >
-              <Translate text="Select your work zones below" />
+              <Translate text="onboarding.primaryWorkZones" />
             </motion.p>
           )}
           {selectedZones.map((zId, idx) => {
@@ -146,6 +184,7 @@ export function ZoneSelectionStep({
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {group.zones.map((zone) => {
+                  const isPaused = pausedZoneIds.has(zone.id);
                   const isSelected = selectedZones.includes(zone.id);
                   const priorityIndex = selectedZones.indexOf(zone.id);
                   const tierColor =
@@ -159,13 +198,16 @@ export function ZoneSelectionStep({
                     <motion.button
                       key={zone.id}
                       type="button"
-                      whileHover={{ scale: 1.01 }}
-                      whileTap={{ scale: 0.99 }}
+                      disabled={isPaused}
+                      whileHover={isPaused ? undefined : { scale: 1.01 }}
+                      whileTap={isPaused ? undefined : { scale: 0.99 }}
                       onClick={() => toggleZone(zone.id)}
                       className={`p-5 bg-white/[0.03] border rounded-[28px] transition-all flex items-center justify-between text-left ${
-                        isSelected
-                          ? "border-primary bg-primary/[0.08]"
-                          : "border-white/5 hover:border-white/15"
+                        isPaused
+                          ? "border-amber-500/20 opacity-45 cursor-not-allowed"
+                          : isSelected
+                            ? "border-primary bg-primary/[0.08]"
+                            : "border-white/5 hover:border-white/15"
                       }`}
                     >
                       <div>
@@ -180,13 +222,19 @@ export function ZoneSelectionStep({
                           {zone.id} · {zone.tier}
                         </span>
                       </div>
-                      {isSelected && (
-                        <div className="w-8 h-8 rounded-xl bg-primary flex flex-col items-center justify-center text-white">
-                          <span className="text-sm font-black leading-none">{priorityIndex + 1}</span>
-                          <span className="text-[5px] font-black uppercase">
-                            {getPriorityLabel(priorityIndex)}
-                          </span>
-                        </div>
+                      {isPaused ? (
+                        <span className="px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-[9px] font-black uppercase text-amber-300">
+                          <Translate text="onboarding.pausedCorridorBadge" />
+                        </span>
+                      ) : (
+                        isSelected && (
+                          <div className="w-8 h-8 rounded-xl bg-primary flex flex-col items-center justify-center text-white">
+                            <span className="text-sm font-black leading-none">{priorityIndex + 1}</span>
+                            <span className="text-[5px] font-black uppercase">
+                              {getPriorityLabel(priorityIndex)}
+                            </span>
+                          </div>
+                        )
                       )}
                     </motion.button>
                   );
@@ -202,14 +250,14 @@ export function ZoneSelectionStep({
             variant="ghost"
             className="h-16 px-8 hover:bg-white/5 text-muted-foreground/80 hover:text-white rounded-[32px] font-black text-xs uppercase tracking-widest border border-white/5"
           >
-            <Translate text="Back" />
+            <Translate text="common.back" />
           </Button>
           <Button
             onClick={() => onNext(selectedZones)}
             disabled={selectedZones.length === 0}
             className="flex-1 h-16 bg-primary hover:bg-primary/90 text-white font-black text-xl rounded-[32px] flex items-center justify-center gap-3 border-none disabled:opacity-30"
           >
-            <Translate text="Confirm Zones" />
+            <Translate text="common.confirm" />
             <ArrowRight className="w-5 h-5" />
           </Button>
         </div>

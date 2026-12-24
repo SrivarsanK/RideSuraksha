@@ -33,36 +33,35 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
     typeParam && claimTypes.includes(typeParam) ? typeParam : claimTypes[0]
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSuccess] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       setVideo(e.target.files[0]);
+      if (submitError) setSubmitError(null);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!video || !reason) {
-      console.warn("Validation failed: video or reason missing");
+    if (!video || !reason.trim()) {
+      setSubmitError("Attach situational video evidence and describe the disruption before continuing.");
       return;
     }
 
+    setSubmitError(null);
     setIsSubmitting(true);
-    console.log("Submitting claim evidence...", { title: titleParam || claimType });
 
     try {
       const amount = Number((searchParams.get('amount') || '500').replace(/[^\d.]/g, '')) || 500;
-      const { DashboardAPI } = await import('@/lib/api/dashboard');
-      await DashboardAPI.applyForClaim({
-        amount,
-        zone: 'CH-ORG-01',
-        reason,
-      });
+      const triggerId = searchParams.get('triggerId') || '';
+      const zone = searchParams.get('zone') || 'CH-ORG-01';
+      const claimId = `SBX-${Date.now().toString(36).toUpperCase()}`;
 
       onSuccess({
-        id: `SBX-${Date.now().toString().slice(-5)}`,
+        id: claimId,
         type: titleParam || claimType,
         reason,
         status: "Pending",
@@ -73,14 +72,20 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
 
       const params = new URLSearchParams();
       params.set('title', titleParam || claimType);
-      const amountParam = searchParams.get('amount');
-      if (amountParam) params.set('amount', amountParam);
+      params.set('amount', String(amount));
+      params.set('zone', zone);
+      params.set('reason', reason.trim().slice(0, 240));
+      params.set('claimId', claimId);
+      if (triggerId) params.set('triggerId', triggerId);
 
+      // Single persistence owner is /claims/audit (idempotent by claimId/triggerId).
       router.push(`/claims/audit?${params.toString()}`);
-    } catch {
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error ? err.message : "Unable to launch sandbox claim audit. Please retry."
+      );
       setIsSubmitting(false);
     }
-
   };
 
   return (
@@ -219,10 +224,23 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
             <Textarea 
               placeholder="Describe the disruption for the AI auditor..."
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                if (submitError) setSubmitError(null);
+              }}
               className="bg-white/[0.025] border-white/[0.06] rounded-3xl p-6 h-36 focus:border-primary/40 focus:ring-0 text-white placeholder:text-white/[0.08] text-[12px] font-medium tracking-wide resize-none"
             />
           </div>
+
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-center gap-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 text-xs font-bold text-rose-300"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
 
           <Button 
             type="submit"

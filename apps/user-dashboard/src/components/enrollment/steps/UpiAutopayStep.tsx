@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { Smartphone, Loader2, ArrowRight, ShieldCheck, AlertTriangle } from "lucide-react";
 import { Translate } from "@/components/ui/translate";
+import { useLanguage } from "@/contexts/LanguageContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -16,6 +17,7 @@ interface UpiAutopayStepProps {
 }
 
 export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiAutopayStepProps) {
+  const { t } = useLanguage();
   const [upi, setUpi] = useState(initialUpi || "rider.sandbox@upi");
   const [status, setStatus] = useState<"idle" | "verifying" | "success">("idle");
   const [error, setError] = useState("");
@@ -23,16 +25,22 @@ export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiA
   const handleSaveSandboxHandle = () => {
     const trimmed = upi.trim();
     if (!trimmed.includes("@") || trimmed.length < 5) {
-      setError("Enter a valid sandbox UPI handle (e.g. rider.sandbox@upi).");
+      setError(t("onboarding.upiInvalidError"));
       return;
     }
     setError("");
     setStatus("verifying");
 
     setTimeout(() => {
-      if (typeof window !== "undefined") {
-        localStorage.setItem("RideSuraksha_pending_upi", trimmed);
-        localStorage.setItem("RideSuraksha_premiumAmount", amount.toString());
+      try {
+        if (typeof window !== "undefined") {
+          localStorage.setItem("RideSuraksha_pending_upi", trimmed);
+          localStorage.setItem("RideSuraksha_premiumAmount", amount.toString());
+        }
+      } catch {
+        setStatus("idle");
+        setError(t("onboarding.upiStorageError"));
+        return;
       }
       setStatus("success");
       setTimeout(() => onNext(trimmed), 350);
@@ -46,10 +54,10 @@ export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiA
           <Smartphone className="w-8 h-8 text-primary" />
         </div>
         <h2 className="text-4xl font-display font-black text-white tracking-tighter leading-tight uppercase italic">
-          Sandbox Payout Handle
+          <Translate text="onboarding.upiHeading" />
         </h2>
         <p className="text-xs text-muted-foreground/80 font-black uppercase tracking-[0.2em] max-w-md mx-auto leading-relaxed">
-          Configure a simulated UPI handle for IRDAI Regulatory Sandbox payout previews.
+          <Translate text="onboarding.upiSubtitle" />
         </p>
       </div>
 
@@ -57,22 +65,36 @@ export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiA
         <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
           <p className="text-xs text-amber-100/90 leading-relaxed">
-            <strong>Sandbox Simulation Only:</strong> Live retail billing and real-money PhonePe autopay are disabled. Estimated sandbox plan value: ₹{amount}.
+            <strong>
+              <Translate text="onboarding.upiSandboxNoticeTitle" />
+            </strong>{" "}
+            <Translate text="onboarding.upiSandboxNoticeBody" /> ₹{amount}.
           </p>
         </div>
 
         <div className="space-y-3">
-          <label className="text-[10px] font-black text-muted-foreground/80 uppercase tracking-[0.3em] block">
-            Sandbox UPI Handle
+          <label
+            htmlFor="sandbox-upi-input"
+            className="text-[10px] font-black text-muted-foreground/80 uppercase tracking-[0.3em] block"
+          >
+            <Translate text="onboarding.upiLabel" />
           </label>
           <Input
+            id="sandbox-upi-input"
             value={upi}
-            onChange={(e) => setUpi(e.target.value)}
+            onChange={(e) => {
+              setUpi(e.target.value);
+              if (error) setError("");
+            }}
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? "sandbox-upi-error" : undefined}
             placeholder="rider.sandbox@upi"
             className="h-14 rounded-2xl bg-white/5 border-white/10 text-white font-bold px-5"
           />
           {error && (
-            <p className="text-xs font-bold text-rose-400">{error}</p>
+            <p id="sandbox-upi-error" role="alert" className="text-xs font-bold text-rose-400">
+              {error}
+            </p>
           )}
         </div>
 
@@ -83,7 +105,7 @@ export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiA
             className="h-14 flex-1 rounded-2xl font-black text-xs uppercase text-muted-foreground/70 border border-white/10"
             disabled={status !== "idle"}
           >
-            <Translate text="Back" />
+            <Translate text="common.back" />
           </Button>
           <Button
             onClick={handleSaveSandboxHandle}
@@ -93,16 +115,16 @@ export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiA
             {status === "verifying" ? (
               <>
                 <Loader2 className="w-5 h-5 animate-spin" />
-                Linking Sandbox Handle...
+                <Translate text="onboarding.upiLinking" />
               </>
             ) : status === "success" ? (
               <>
                 <ShieldCheck className="w-5 h-5" />
-                Sandbox Linked
+                <Translate text="onboarding.upiLinked" />
               </>
             ) : (
               <>
-                Complete Sandbox Enrollment
+                <Translate text="onboarding.upiCompleteButton" />
                 <ArrowRight className="w-4 h-4" />
               </>
             )}

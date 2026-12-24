@@ -34,8 +34,9 @@ export function LatestTrigger({ trigger, upiId }: LatestTriggerProps) {
     params.set('type', claimBaseType);
     params.set('title', trigger.title || claimBaseType);
     params.set('amount', trigger.amount.toString());
-    
-    console.log("LatestTrigger: Redirecting to claims with context", { type: claimBaseType, title: trigger.title, amount: trigger.amount });
+    params.set('triggerId', trigger.id);
+    params.set('zone', trigger.zone);
+
     router.push(`/claims?${params.toString()}`);
   };
 

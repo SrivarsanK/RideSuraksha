@@ -17,6 +17,18 @@ export interface TriggerEvent {
   };
 }
 
+export interface FiledSandboxClaim {
+  id: string;
+  sourceTriggerId?: string;
+  title: string;
+  type: TriggerEvent['triggerType'];
+  zone: string;
+  timestamp: string;
+  amount: number;
+  fraudOutcome: string;
+  reason?: string;
+}
+
 export interface MonitoredZoneItem {
   id: string;
   name: string;
@@ -24,43 +36,28 @@ export interface MonitoredZoneItem {
   region: string;
   tier: 'RED' | 'ORANGE' | 'GREEN';
   currentRisk: 'High' | 'Medium' | 'Low';
+  issuancesPaused?: boolean;
 }
 
 const ORACLE_API_URL = (
   process.env.NEXT_PUBLIC_ORACLE_API_URL || 'http://localhost:8080'
 ).replace(/\/$/, '');
 
-export class TriggerService {
-  static async getTriggers(limit = 10): Promise<TriggerEvent[]> {
-    let localEvents: TriggerEvent[] = [];
-    if (typeof window !== 'undefined') {
-      try {
-        const filedRaw = localStorage.getItem('RideSuraksha_filed_claims');
-        if (filedRaw) {
-          const filed = JSON.parse(filedRaw) as Array<{
-            id: string;
-            type: TriggerEvent['triggerType'];
-            zone: string;
-            timestamp: string;
-            amount: number;
-          }>;
-          localEvents = filed.map((c) => ({
-            id: c.id,
-            triggerType: c.type,
-            zoneId: c.zone,
-            timestamp: c.timestamp,
-            dataSource: 'irdai-sandbox-local',
-            thresholdValue: 0,
-            actualValue: 0,
-            status: 'ACTIVE',
-            metadata: { payoutAmount: c.amount, simulation: true },
-          }));
-        }
-      } catch {
-        // ignore invalid local storage
-      }
-    }
+function parseOpenMeteoHourMs(raw?: string): number | null {
+  if (!raw) return null;
+  const match = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!match) return null;
+  const [, y, m, d, h] = match;
+  return Date.UTC(Number(y), Number(m) - 1, Number(d), Number(h), 0, 0);
+}
 
+export class TriggerService {
+  /**
+   * Returns remote Oracle (or direct Open-Meteo fallback) parametric trigger events only.
+   * Locally filed sandbox claims stay separated in `getFiledSandboxClaims()` so filed claims
+   * never overwrite or take priority over remote weather alerts.
+   */
+  static async getTriggers(limit = 10): Promise<TriggerEvent[]> {
     try {
       const response = await fetch(`${ORACLE_API_URL}/api/v1/triggers?limit=${limit}`, {
         signal: AbortSignal.timeout(5000),
@@ -96,10 +93,22 @@ export class TriggerService {
           },
         })
       );
-      return [...localEvents, ...remoteEvents].slice(0, limit);
+      return remoteEvents.slice(0, limit);
     } catch {
       const liveFallback = await this.fetchOpenMeteoFallbackEvent();
-      return [...localEvents, ...liveFallback].slice(0, limit);
+      return liveFallback.slice(0, limit);
+    }
+  }
+
+  static getFiledSandboxClaims(): FiledSandboxClaim[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const filedRaw = localStorage.getItem('RideSuraksha_filed_claims');
+      if (!filedRaw) return [];
+      const parsed = JSON.parse(filedRaw);
+      return Array.isArray(parsed) ? (parsed as FiledSandboxClaim[]) : [];
+    } catch {
+      return [];
     }
   }
 
@@ -111,13 +120,21 @@ export class TriggerService {
       if (!response.ok) throw new Error(`Oracle HTTP ${response.status}`);
       const data = await response.json();
       return (data.zones || []).map(
-        (z: { id: string; name: string; city: string; region: string; tier: 'RED' | 'ORANGE' | 'GREEN' }) => ({
+        (z: {
+          id: string;
+          name: string;
+          city: string;
+          region: string;
+          tier: 'RED' | 'ORANGE' | 'GREEN';
+          issuances_paused?: boolean;
+        }) => ({
           id: z.id,
           name: z.name,
           city: z.city,
           region: z.region,
           tier: z.tier,
           currentRisk: z.tier === 'RED' ? 'High' : z.tier === 'ORANGE' ? 'Medium' : 'Low',
+          issuancesPaused: Boolean(z.issuances_paused),
         })
       );
     } catch {
@@ -128,6 +145,7 @@ export class TriggerService {
         region: z.region,
         tier: z.tier,
         currentRisk: z.tier === 'RED' ? 'High' : z.tier === 'ORANGE' ? 'Medium' : 'Low',
+        issuancesPaused: false,
       }));
     }
   }
@@ -135,13 +153,38 @@ export class TriggerService {
   private static async fetchOpenMeteoFallbackEvent(): Promise<TriggerEvent[]> {
     try {
       const res = await fetch(
-        'https://api.open-meteo.com/v1/forecast?latitude=12.9813&longitude=80.2209&current=apparent_temperature,precipitation,rain&timezone=Asia%2FKolkata',
+        'https://api.open-meteo.com/v1/forecast?latitude=12.9813&longitude=80.2209&current=apparent_temperature,precipitation,rain&hourly=precipitation&past_hours=4&forecast_hours=3&timezone=Asia%2FKolkata',
         { signal: AbortSignal.timeout(4000) }
       );
       if (!res.ok) return [];
       const data = await res.json();
-      const rain = Number(data?.current?.rain ?? data?.current?.precipitation ?? 0);
+      const rainNow = Math.max(0, Number(data?.current?.rain ?? data?.current?.precipitation ?? 0));
       const feelsLike = Number(data?.current?.apparent_temperature ?? 34);
+
+      // Aggregate recent 3-hour trailing precipitation window by timestamp before evaluating > 50mm.
+      let rain3h = rainNow;
+      const times: string[] = Array.isArray(data?.hourly?.time) ? data.hourly.time : [];
+      const precips: Array<number | null> = Array.isArray(data?.hourly?.precipitation)
+        ? data.hourly.precipitation
+        : [];
+      if (times.length > 0) {
+        const anchorMs =
+          parseOpenMeteoHourMs(data?.current?.time) ??
+          parseOpenMeteoHourMs(times[Math.min(4, times.length - 1)]);
+        if (anchorMs !== null) {
+          const start3h = anchorMs - 2 * 3600 * 1000;
+          let sum3h = 0;
+          for (let i = 0; i < times.length; i++) {
+            const ts = parseOpenMeteoHourMs(times[i]);
+            const p = precips[i];
+            if (ts !== null && ts >= start3h && ts <= anchorMs && typeof p === 'number' && Number.isFinite(p) && p > 0) {
+              sum3h += p;
+            }
+          }
+          rain3h = Math.round(Math.max(sum3h, rainNow) * 100) / 100;
+        }
+      }
+
       const events: TriggerEvent[] = [
         {
           id: 'open-meteo-velachery-rain',
@@ -150,11 +193,11 @@ export class TriggerService {
           timestamp: new Date().toISOString(),
           dataSource: 'open-meteo-direct',
           thresholdValue: 50,
-          actualValue: rain,
-          status: rain > 50 ? 'ACTIVE' : 'RESOLVED',
+          actualValue: rain3h,
+          status: rain3h > 50 ? 'ACTIVE' : 'RESOLVED',
           metadata: {
-            payoutAmount: rain > 50 ? 800 : 0,
-            weatherDescription: `Live Chennai Velachery rainfall: ${rain} mm`,
+            payoutAmount: rain3h > 50 ? 800 : 0,
+            weatherDescription: `Live Chennai Velachery 3h rainfall: ${rain3h} mm`,
             zoneName: 'Velachery',
           },
         },

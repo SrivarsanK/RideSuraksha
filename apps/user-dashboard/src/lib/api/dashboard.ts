@@ -1,66 +1,131 @@
-import { TriggerService, TriggerEvent } from "../api";
+import { TriggerService, TriggerEvent, type FiledSandboxClaim } from "../api";
 import { DashboardSummary, UserPolicy, ClaimHistoryItem } from "../types/dashboard";
 
 const ORACLE_API_URL = (
   process.env.NEXT_PUBLIC_ORACLE_API_URL || "http://localhost:8080"
 ).replace(/\/$/, "");
 
+export function mapTriggerTypeToUi(
+  triggerType: TriggerEvent["triggerType"]
+): ClaimHistoryItem["type"] {
+  switch (triggerType) {
+    case "HEAT_INDEX":
+      return "HEAT_INDEX";
+    case "AQI":
+      return "AQI";
+    case "FLOOD":
+      return "FLOOD";
+    case "CIVIL_DISRUPTION":
+      return "CIVIL";
+    default:
+      return "RAINFALL";
+  }
+}
+
+export function mapTriggerEventsToClaims(events: TriggerEvent[]): ClaimHistoryItem[] {
+  return events.map((e, idx) => ({
+    id: e.id || `EVT-${idx}`,
+    title:
+      e.triggerType === "RAINFALL"
+        ? "Heavy Rainfall"
+        : e.triggerType === "AQI"
+          ? "Air Quality Index"
+          : e.triggerType === "HEAT_INDEX"
+            ? "Heat Index"
+            : e.triggerType === "FLOOD"
+              ? "Urban Flood Alert"
+              : "Civil Disruption",
+    type: mapTriggerTypeToUi(e.triggerType),
+    amount: e.metadata?.payoutAmount || 0,
+    timestamp: typeof e.timestamp === "string" ? e.timestamp : e.timestamp.toISOString(),
+    status: e.status === "ACTIVE" ? "PAID" : "EXPIRED",
+    zone: e.metadata?.zoneName || e.zoneId,
+    verificationSource: e.dataSource,
+  }));
+}
+
+export function selectEligibleLatestTrigger(
+  remoteEvents: TriggerEvent[],
+  filedClaims: FiledSandboxClaim[]
+): ClaimHistoryItem | null {
+  const claimedTriggerIds = new Set(
+    filedClaims
+      .map((c) => c.sourceTriggerId)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+  );
+  const mappedRemote = mapTriggerEventsToClaims(remoteEvents);
+  const eligible = mappedRemote.find(
+    (item) => item.status === "PAID" && !claimedTriggerIds.has(item.id)
+  );
+  if (!eligible) return null;
+  return {
+    ...eligible,
+    status: "PENDING_APP",
+  };
+}
+
 export class DashboardAPI {
   static async getSummary(): Promise<DashboardSummary> {
     try {
-      const triggers = await TriggerService.getTriggers(8);
-      const filedClaimsRaw =
-        typeof window !== "undefined" ? localStorage.getItem("RideSuraksha_filed_claims") : null;
-      const filedClaims = filedClaimsRaw ? JSON.parse(filedClaimsRaw) : [];
-      const history = this.mapTriggerEventsToClaims(triggers);
-      const activeEvent = history.find((item) => item.status === "PAID") ?? null;
+      const remoteTriggers = await TriggerService.getTriggers(8);
+      const filedClaims = TriggerService.getFiledSandboxClaims();
+
+      const localClaimItems: ClaimHistoryItem[] = filedClaims.map((c) => ({
+        id: c.id,
+        title: c.title || "Sandbox Claim Evaluation",
+        type: mapTriggerTypeToUi(c.type),
+        amount: c.amount,
+        timestamp: c.timestamp,
+        status:
+          c.fraudOutcome === "APPROVED"
+            ? "PROCESSING"
+            : c.fraudOutcome === "REJECTED"
+              ? "FAILED"
+              : "PROCESSING",
+        zone: c.zone,
+        verificationSource: `sandbox-local (${c.fraudOutcome})`,
+      }));
+
+      const remoteHistory = mapTriggerEventsToClaims(remoteTriggers);
+      const latestTrigger = selectEligibleLatestTrigger(remoteTriggers, filedClaims);
 
       return {
         policy: this.getSandboxPolicy(),
-        recentClaims: history,
+        recentClaims: [...localClaimItems, ...remoteHistory].slice(0, 12),
         stats: {
-          revenueProtected: filedClaims.length * 500,
+          revenueProtected: filedClaims.reduce((sum, c) => sum + (Number(c.amount) || 0), 0),
           coverageZones: 62,
           contractTrust: 100,
           nodeUptime: 99.9,
         },
-        latestTrigger: activeEvent
-          ? {
-              ...activeEvent,
-              status: "PENDING_APP",
-            }
-          : null,
+        latestTrigger,
       };
     } catch {
       return this.getFallbackSummary();
     }
   }
 
-  private static mapTriggerEventsToClaims(events: TriggerEvent[]): ClaimHistoryItem[] {
-    return events.map((e, idx) => ({
-      id: e.id || `EVT-${idx}`,
-      title:
-        e.triggerType === "RAINFALL"
-          ? "Heavy Rainfall"
-          : e.triggerType === "AQI"
-            ? "Air Quality Index"
-            : e.triggerType === "HEAT_INDEX"
-              ? "Heat Index"
-              : "Environmental Telemetry",
-      type: e.triggerType === "HEAT_INDEX" ? "HEAT_INDEX" : e.triggerType === "AQI" ? "AQI" : "RAINFALL",
-      amount: e.metadata?.payoutAmount || 0,
-      timestamp: typeof e.timestamp === "string" ? e.timestamp : e.timestamp.toISOString(),
-      status: e.status === "ACTIVE" ? "PAID" : "EXPIRED",
-      zone: e.metadata?.zoneName || e.zoneId,
-      verificationSource: e.dataSource,
-    }));
-  }
-
   private static getSandboxPolicy(): UserPolicy {
     let storedEstimate = 25;
     if (typeof window !== "undefined") {
-      const p = localStorage.getItem("RideSuraksha_premiumAmount");
-      if (p && Number.isFinite(Number(p))) storedEstimate = Number(p);
+      try {
+        const p = localStorage.getItem("RideSuraksha_premiumAmount");
+        if (p && Number.isFinite(Number(p))) storedEstimate = Number(p);
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+
+    let upiId = "rider.sandbox@upi";
+    if (typeof window !== "undefined") {
+      try {
+        upiId =
+          localStorage.getItem("RideSuraksha_upi") ||
+          localStorage.getItem("RideSuraksha_pending_upi") ||
+          upiId;
+      } catch {
+        // ignore storage restrictions
+      }
     }
 
     return {
@@ -71,23 +136,27 @@ export class DashboardAPI {
       expiryDate: new Date(Date.now() + 86400000 * 7).toISOString(),
       premiumAmount: storedEstimate,
       totalPremiumPaid: 0,
-      upiId:
-        typeof window !== "undefined"
-          ? localStorage.getItem("RideSuraksha_upi") ||
-            localStorage.getItem("RideSuraksha_pending_upi") ||
-            "rider.sandbox@upi"
-          : "rider.sandbox@upi",
+      upiId,
       partner: "swiggy",
       autoDeduct: false,
     };
   }
 
   static async applyForClaim(claimData: {
+    claimId?: string;
+    sourceTriggerId?: string;
     amount: number;
     zone: string;
     reason: string;
-  }): Promise<{ success: boolean; message: string; simulated: boolean }> {
-    let fraudOutcome = "APPROVED";
+    triggerType?: TriggerEvent["triggerType"];
+  }): Promise<{
+    success: boolean;
+    message: string;
+    simulated: boolean;
+    fraudOutcome: string;
+    recordId: string;
+  }> {
+    let fraudOutcome = "NOT_EVALUATED";
     try {
       const res = await fetch(`${ORACLE_API_URL}/api/v1/fraud/evaluate`, {
         method: "POST",
@@ -100,35 +169,63 @@ export class DashboardAPI {
         }),
         signal: AbortSignal.timeout(4000),
       });
-      if (res.ok) {
-        const evalData = await res.json();
-        fraudOutcome = evalData.outcome || "APPROVED";
+      const evalData = await res.json();
+      const validOutcomes = new Set(["APPROVED", "MANUAL_AUDIT", "REJECTED"]);
+      if (typeof evalData?.outcome === "string" && validOutcomes.has(evalData.outcome)) {
+        fraudOutcome = evalData.outcome;
       }
     } catch {
-      // keep deterministic local sandbox flow
+      fraudOutcome = "NOT_EVALUATED";
     }
 
-    const newClaim = {
-      id: `SBX-${Math.floor(Math.random() * 90000 + 10000)}`,
+    const recordId = claimData.claimId || `SBX-${Date.now().toString(36).toUpperCase()}`;
+    const newClaim: FiledSandboxClaim = {
+      id: recordId,
+      sourceTriggerId: claimData.sourceTriggerId,
       title: "Sandbox Parametric Claim",
-      type: "RAINFALL" as const,
+      type: claimData.triggerType || "RAINFALL",
       amount: claimData.amount,
       timestamp: new Date().toISOString(),
       zone: claimData.zone,
       fraudOutcome,
+      reason: claimData.reason,
     };
 
     if (typeof window !== "undefined") {
-      const existingRaw = localStorage.getItem("RideSuraksha_filed_claims");
-      const existing = existingRaw ? JSON.parse(existingRaw) : [];
-      existing.unshift(newClaim);
-      localStorage.setItem("RideSuraksha_filed_claims", JSON.stringify(existing.slice(0, 25)));
+      try {
+        const existingRaw = localStorage.getItem("RideSuraksha_filed_claims");
+        const existing: FiledSandboxClaim[] = existingRaw ? JSON.parse(existingRaw) : [];
+        const duplicate = existing.find(
+          (item) =>
+            item.id === recordId ||
+            (claimData.sourceTriggerId && item.sourceTriggerId === claimData.sourceTriggerId)
+        );
+        if (!duplicate) {
+          existing.unshift(newClaim);
+          localStorage.setItem("RideSuraksha_filed_claims", JSON.stringify(existing.slice(0, 25)));
+        }
+      } catch {
+        return {
+          success: false,
+          message: "Unable to persist local sandbox record in browser storage.",
+          simulated: true,
+          fraudOutcome,
+          recordId,
+        };
+      }
     }
+
+    const message =
+      fraudOutcome === "NOT_EVALUATED"
+        ? "Sandbox claim recorded locally. Oracle fraud evaluation unavailable. No real money disbursed."
+        : `Sandbox claim evaluated (${fraudOutcome}) and recorded locally. No real money disbursed.`;
 
     return {
       success: true,
-      message: `Sandbox claim evaluated (${fraudOutcome}). No real money disbursed.`,
+      message,
       simulated: true,
+      fraudOutcome,
+      recordId,
     };
   }
 

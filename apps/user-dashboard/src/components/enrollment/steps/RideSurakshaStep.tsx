@@ -22,13 +22,22 @@ const ORACLE_API_URL = (
   process.env.NEXT_PUBLIC_ORACLE_API_URL || "http://localhost:8080"
 ).replace(/\/$/, "");
 
+const DEFAULT_QUOTE_LOADING = {
+  rainfall7dMm: 10,
+  aqiLevel: 90,
+  cycloneInForecast: false,
+  isMonsoonSeason: false,
+} as const;
+
 export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSurakshaStepProps) {
   const [days, setDays] = useState(1);
   const [loading, setLoading] = useState(false);
-  const [remoteQuote, setRemoteQuote] = useState<number | null>(null);
+  const [remoteQuote, setRemoteQuote] = useState<{ key: string; amount: number } | null>(null);
+
+  const selectionKey = `${(selectedZones || []).join(",")}:${days}`;
 
   const localEstimate = useMemo(
-    () => estimateSandboxPremium(selectedZones || [], days),
+    () => estimateSandboxPremium(selectedZones || [], days, DEFAULT_QUOTE_LOADING),
     [selectedZones, days]
   );
 
@@ -42,17 +51,20 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
       body: JSON.stringify({
         zone_ids: selectedZones,
         coverage_days: days,
-        rainfall_7d_mm: 10,
-        aqi_level: 90,
-        cyclone_in_forecast: false,
-        is_monsoon_season: false,
+        rainfall_7d_mm: DEFAULT_QUOTE_LOADING.rainfall7dMm,
+        aqi_level: DEFAULT_QUOTE_LOADING.aqiLevel,
+        cyclone_in_forecast: DEFAULT_QUOTE_LOADING.cycloneInForecast,
+        is_monsoon_season: DEFAULT_QUOTE_LOADING.isMonsoonSeason,
       }),
       signal: AbortSignal.timeout(4000),
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
-        if (active && typeof data?.final_premium_inr === "number") {
-          setRemoteQuote(Math.round(data.final_premium_inr));
+        if (!active) return;
+        if (typeof data?.final_premium_inr === "number") {
+          setRemoteQuote({ key: selectionKey, amount: data.final_premium_inr });
+        } else {
+          setRemoteQuote(null);
         }
       })
       .catch(() => {
@@ -62,9 +74,10 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
     return () => {
       active = false;
     };
-  }, [selectedZones, days]);
+  }, [selectedZones, days, selectionKey]);
 
-  const effectiveEstimate = remoteQuote ?? localEstimate;
+  const hasMatchingRemoteQuote = remoteQuote !== null && remoteQuote.key === selectionKey;
+  const effectiveEstimate = hasMatchingRemoteQuote ? remoteQuote.amount : localEstimate;
 
   const handleConfirm = () => {
     setLoading(true);
@@ -77,7 +90,7 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
         zonesCovered: (selectedZones || []).length,
         sandboxMode: true,
       });
-    }, 400);
+    }, 350);
   };
 
   return (
@@ -86,13 +99,13 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
         <div className="inline-flex items-center gap-2 px-4 py-2 bg-primary/10 border border-primary/20 rounded-full mb-2">
           <Zap className="w-3 h-3 text-primary animate-pulse" />
           <span className="text-[10px] font-black text-primary uppercase tracking-[0.2em]">
-            IRDAI Sandbox Estimate
+            <Translate text="policy.sandboxEstimateBadge" />
           </span>
         </div>
         <h2 className="text-4xl font-display font-black text-white tracking-tight uppercase leading-none">
           RideSuraksha <br />
           <span className="text-muted-foreground/60 font-bold italic normal-case text-xl tracking-normal">
-            <Translate text="Dynamic Earnings Shield" />
+            <Translate text="policy.dynamicShield" />
           </span>
         </h2>
       </div>
@@ -110,10 +123,10 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
               </div>
               <div>
                 <p className="text-[10px] font-black text-muted-foreground/60 uppercase tracking-widest">
-                  <Translate text="Selected Territory" />
+                  <Translate text="policy.selectedTerritory" />
                 </p>
                 <p className="text-white font-bold tracking-tight">
-                  {(selectedZones || []).length} <Translate text="Zones Protected" />
+                  {(selectedZones || []).length} <Translate text="policy.zonesProtected" />
                 </p>
               </div>
             </div>
@@ -124,7 +137,7 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
               </div>
               <div className="flex flex-col">
                 <p className="text-[10px] font-black text-muted-foreground/60 uppercase tracking-widest">
-                  <Translate text="Coverage Window" />
+                  <Translate text="policy.coverageWindow" />
                 </p>
                 <div className="flex gap-2 mt-2">
                   {[1, 2, 3].map((d) => (
@@ -138,8 +151,7 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
                           : "bg-white/5 text-muted-foreground/80 hover:bg-white/10"
                       }`}
                     >
-                      {d} <Translate text="Day" />
-                      {d > 1 ? "s" : ""}
+                      {d} <Translate text={d > 1 ? "common.days" : "common.day"} />
                     </button>
                   ))}
                 </div>
@@ -149,19 +161,21 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
 
           <div className="text-center md:text-right min-w-[140px]">
             <p className="text-[10px] font-black text-muted-foreground/60 uppercase tracking-[0.2em] mb-1">
-              Sandbox Estimate
+              <Translate text="policy.totalPremium" />
             </p>
             <div className="flex items-baseline justify-center md:justify-end gap-1">
               <span className="text-primary font-black text-5xl tracking-tighter">
                 ₹{effectiveEstimate}
               </span>
               <span className="text-muted-foreground/80 text-[10px] font-black uppercase tracking-widest">
-                / Sim
+                <Translate text="policy.simUnit" />
               </span>
             </div>
             <div className="mt-4 flex items-center justify-center md:justify-end gap-2 text-primary font-black text-[10px] uppercase tracking-widest">
               <TrendingUp className="w-3 h-3" />
-              {remoteQuote !== null ? "Rust Oracle Quoted" : "Actuarial Formula"}
+              <Translate
+                text={hasMatchingRemoteQuote ? "policy.rustOracleQuoted" : "policy.actuarialFormula"}
+              />
             </div>
           </div>
         </div>
@@ -170,7 +184,7 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
       <div className="flex items-center gap-3 p-4 bg-amber-500/10 border border-amber-500/20 rounded-2xl">
         <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
         <p className="text-[10px] font-bold uppercase tracking-widest text-amber-200/90">
-          IRDAI Regulatory Sandbox Demo — No real money or retail insurance premiums are charged.
+          <Translate text="policy.sandboxNoBillingBanner" />
         </p>
       </div>
 
@@ -179,10 +193,10 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
           <Check className="w-5 h-5 text-primary shrink-0 mt-1" />
           <div>
             <h4 className="text-sm font-black text-white uppercase tracking-tight">
-              <Translate text="Rainfall Trigger" />
+              <Translate text="policy.rainfallTrigger" />
             </h4>
             <p className="text-xs text-muted-foreground/80 leading-relaxed">
-              Evaluated live via Open-Meteo across 62 Chennai zones (&gt;50mm / 3hr).
+              <Translate text="policy.rainfallTriggerInfo" />
             </p>
           </div>
         </div>
@@ -190,10 +204,10 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
           <Check className="w-5 h-5 text-primary shrink-0 mt-1" />
           <div>
             <h4 className="text-sm font-black text-white uppercase tracking-tight">
-              Zero-PII Onboarding
+              <Translate text="policy.minimalIdentityTitle" />
             </h4>
             <p className="text-xs text-muted-foreground/80 leading-relaxed">
-              No Aadhaar, PAN, or biometric data collected. Tokenized partner IDs only.
+              <Translate text="policy.minimalIdentityInfo" />
             </p>
           </div>
         </div>
@@ -202,7 +216,7 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
       <div className="flex items-start gap-3 p-4 bg-primary/5 border border-primary/10 rounded-2xl text-primary/70 text-[10px] leading-relaxed font-bold uppercase tracking-widest">
         <Info className="w-4 h-4 shrink-0" />
         <p>
-          Deterministic actuarial formula powered by Open-Meteo live rainfall, heat-index, and US AQI telemetry.
+          <Translate text="policy.hyperLocalInfo" />
         </p>
       </div>
 
@@ -212,14 +226,14 @@ export function RideSurakshaStep({ selectedZones, onNext, onBack }: RideSuraksha
           variant="ghost"
           className="h-16 px-8 hover:bg-white/5 text-muted-foreground/80 hover:text-white rounded-[32px] font-black text-xs uppercase tracking-widest border border-white/10"
         >
-          <Translate text="Back" />
+          <Translate text="common.back" />
         </Button>
         <Button
           onClick={handleConfirm}
           disabled={loading}
           className="flex-1 h-16 bg-primary hover:bg-primary/90 text-white font-black text-lg rounded-[32px] flex items-center justify-center gap-3 border-none"
         >
-          <Translate text="Continue to Sandbox Handle" />
+          <Translate text="onboarding.continueToSandboxHandle" />
           <ArrowRight className="w-6 h-6" />
         </Button>
       </div>

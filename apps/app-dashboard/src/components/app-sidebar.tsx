@@ -185,13 +185,13 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
               )}
             />
             <span className="text-[9px] font-bold uppercase tracking-[0.12em] text-foreground group-data-[collapsible=icon]:hidden">
-              {oracleMode === "rust-live" ? "Rust Oracle Live" : "Open-Meteo Fallback"}
+              {oracleMode === "rust-live" ? "Rust Oracle Live" : "Oracle Unavailable"}
             </span>
           </div>
           <p className="text-[8px] text-muted-foreground leading-tight opacity-70 group-data-[collapsible=icon]:hidden">
             {oracleMode === "rust-live"
               ? "Connected to unified Rust 1.97 oracle API (62 Chennai zones)."
-              : "Direct keyless Open-Meteo telemetry active in sandbox mode."}
+              : "Rust Oracle health check failed; live risk map falls back to Open-Meteo on load."}
           </p>
         </div>
       </SidebarFooter>

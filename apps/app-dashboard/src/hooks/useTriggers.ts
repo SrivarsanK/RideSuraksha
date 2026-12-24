@@ -11,32 +11,42 @@ export function useTriggers() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [triggers, setTriggers] = useState<TriggerEvent[]>([]);
-  const addTrigger = useDashboardStore((s) => s.addTrigger);
+  const setActiveTriggers = useDashboardStore((s) => s.setActiveTriggers);
+  const refreshVersion = useDashboardStore((s) => s.refreshVersion);
 
   useEffect(() => {
+    let active = true;
     async function fetchData() {
       try {
         if (USE_MOCK) {
           await new Promise((r) => setTimeout(r, 400));
           const { mockTriggers } = await import('@/data/mock/triggers');
+          if (!active) return;
           setTriggers(mockTriggers);
-          mockTriggers.forEach((t) => addTrigger(t));
+          setActiveTriggers(mockTriggers);
+          setError(null);
         } else {
           const data = await getActiveTriggers();
+          if (!active) return;
           setTriggers(data);
-          data.forEach((t) => addTrigger(t));
+          setActiveTriggers(data);
+          setError(null);
         }
       } catch {
         const { mockTriggers } = await import('@/data/mock/triggers');
+        if (!active) return;
         setTriggers(mockTriggers);
-        mockTriggers.forEach((t) => addTrigger(t));
+        setActiveTriggers(mockTriggers);
         setError('Using fallback data');
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
     fetchData();
-  }, [addTrigger]);
+    return () => {
+      active = false;
+    };
+  }, [setActiveTriggers, refreshVersion]);
 
   return { triggers, loading, error };
 }

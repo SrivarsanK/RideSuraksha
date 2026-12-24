@@ -31,15 +31,21 @@ function ClaimAuditContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const title = searchParams.get("title") || "Environmental Disruption";
-  
-  const amount = searchParams.get("amount") || "1200";
-  
+  const amount = searchParams.get("amount") || "500";
+  const zone = searchParams.get("zone") || "CH-ORG-01";
+  const reason = searchParams.get("reason") || `Sandbox audit evaluation for ${title}`;
+  const triggerId = searchParams.get("triggerId") || undefined;
+  const claimIdParam = searchParams.get("claimId") || undefined;
+
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [isComplete, setIsComplete] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [evalOutcome, setEvalOutcome] = useState<string>("NOT_EVALUATED");
+  const [evalMessage, setEvalMessage] = useState<string>("");
   const [completedSteps, setCompletedSteps] = useState<string[]>([]);
   const [dynamicAmount, setDynamicAmount] = useState<string>(amount);
   const [auditReceipt] = useState(() => ({
-    txId: `SBX-${Date.now().toString(36).toUpperCase()}`,
+    txId: claimIdParam || `SBX-${Date.now().toString(36).toUpperCase()}`,
     blockNo: 420108,
     latencyMs: 64,
   }));
@@ -62,17 +68,29 @@ function ClaimAuditContent() {
 
   const handleFinalize = React.useCallback(async () => {
     try {
-      await DashboardAPI.applyForClaim({
+      const result = await DashboardAPI.applyForClaim({
+        claimId: auditReceipt.txId,
+        sourceTriggerId: triggerId,
         amount: parseInt(dynamicAmount, 10) || 500,
-        zone: "CH-ORG-01",
-        reason: `Sandbox audit payout for ${title}`,
+        zone,
+        reason,
       });
-      await new Promise((resolve) => setTimeout(resolve, 600));
+      if (!result.success) {
+        setAuditError(result.message || "Sandbox evaluation failed to record.");
+        return;
+      }
+      setEvalOutcome(result.fraudOutcome);
+      setEvalMessage(result.message);
+      await new Promise((resolve) => setTimeout(resolve, 400));
       setIsComplete(true);
-    } catch {
-      setIsComplete(true);
+    } catch (err) {
+      setAuditError(
+        err instanceof Error
+          ? err.message
+          : "Unable to record local sandbox evaluation. Check browser storage and retry."
+      );
     }
-  }, [dynamicAmount, title]);
+  }, [auditReceipt.txId, dynamicAmount, reason, triggerId, zone]);
 
   useEffect(() => {
     if (currentStepIndex < AUDIT_STEPS.length) {
@@ -90,7 +108,42 @@ function ClaimAuditContent() {
     }
   }, [currentStepIndex, handleFinalize]);
 
+  if (auditError) {
+    return (
+      <div className="min-h-[85vh] flex flex-col items-center justify-center p-6">
+        <div className="w-full max-w-lg text-center space-y-6 glass-strong border border-rose-500/30 rounded-[40px] p-10">
+          <div className="w-20 h-20 rounded-full bg-rose-500/15 border border-rose-500/30 flex items-center justify-center mx-auto">
+            <ShieldAlert className="w-10 h-10 text-rose-400" />
+          </div>
+          <h1 className="text-3xl font-black text-white uppercase tracking-tight">
+            Sandbox Evaluation Not Recorded
+          </h1>
+          <p className="text-xs text-rose-200/90 leading-relaxed">{auditError}</p>
+          <div className="flex gap-3 pt-2">
+            <Button
+              onClick={() => {
+                setAuditError(null);
+                void handleFinalize();
+              }}
+              className="flex-1 h-12 rounded-2xl bg-primary text-white font-black uppercase text-xs tracking-widest"
+            >
+              Retry Evaluation
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => router.push("/dashboard")}
+              className="flex-1 h-12 rounded-2xl border-white/15 text-white font-black uppercase text-xs tracking-widest"
+            >
+              Return to Dashboard
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (isComplete) {
+    const isRuleApproved = evalOutcome === "APPROVED";
     return (
       <div className="min-h-[90vh] flex flex-col items-center justify-center p-6 relative overflow-hidden">
         {/* AMBIENCE */}
@@ -107,19 +160,18 @@ function ClaimAuditContent() {
               initial={{ scale: 0 }}
               animate={{ scale: 1 }}
               transition={{ type: "spring", damping: 12, delay: 0.2 }}
-              className="w-40 h-40 rounded-full bg-emerald-500/10 flex items-center justify-center border-2 border-emerald-500/20 shadow-[0_0_50px_rgba(16,185,129,0.2)]"
+              className={`w-40 h-40 rounded-full flex items-center justify-center border-2 ${
+                isRuleApproved
+                  ? "bg-emerald-500/10 border-emerald-500/20 shadow-[0_0_50px_rgba(16,185,129,0.2)]"
+                  : "bg-amber-500/10 border-amber-500/25 shadow-[0_0_50px_rgba(245,158,11,0.2)]"
+              }`}
             >
-              <CheckCircle className="w-20 h-20 text-emerald-500" />
+              {isRuleApproved ? (
+                <CheckCircle className="w-20 h-20 text-emerald-500" />
+              ) : (
+                <ShieldAlert className="w-20 h-20 text-amber-400" />
+              )}
             </motion.div>
-            
-            <motion.div 
-               animate={{ 
-                 scale: [1, 1.4, 1],
-                 opacity: [0.1, 0.3, 0.1]
-               }}
-               transition={{ repeat: Infinity, duration: 4 }}
-               className="absolute inset-0 bg-emerald-500/30 blur-3xl rounded-full -z-10"
-            />
           </div>
 
           <div className="space-y-4">
@@ -127,31 +179,38 @@ function ClaimAuditContent() {
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: 0.4 }}
-              className="text-5xl font-black text-white italic tracking-tighter uppercase leading-none"
+              className="text-4xl font-black text-white italic tracking-tighter uppercase leading-none"
             >
-              <Translate text="Payout Secured" />
+              Sandbox Filing Recorded
             </motion.h1>
             <motion.p 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ delay: 0.6 }}
-              className="text-white/40 font-bold uppercase tracking-[0.4em] text-[10px]"
+              className="text-amber-300/90 font-bold uppercase tracking-[0.25em] text-[10px]"
             >
-              <Translate text="Authentication Complete • Funds Disbursed" />
+              IRDAI Sandbox Preview • No Real Funds Disbursed
             </motion.p>
           </div>
 
           <Card className="glass-strong border-white/[0.08] rounded-[48px] overflow-hidden shadow-2xl">
-            <CardContent className="p-10 space-y-8">
+            <CardContent className="p-10 space-y-6">
               <div className="flex justify-between items-center group">
                 <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.2em]"><Translate text="Protection Case" /></span>
-                <span className="text-[13px] font-black text-white italic uppercase tracking-tight group-hover:text-primary transition-colors">{title}</span>
+                <span className="text-[13px] font-black text-white italic uppercase tracking-tight">{title}</span>
+              </div>
+
+              <div className="flex justify-between items-center">
+                <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.2em]">Fraud Rule Outcome</span>
+                <span className={`text-xs font-black uppercase tracking-widest ${isRuleApproved ? "text-emerald-400" : "text-amber-300"}`}>
+                  {evalOutcome}
+                </span>
               </div>
               
               <div className="h-px bg-gradient-to-r from-transparent via-white/[0.08] to-transparent" />
               
               <div className="flex flex-col items-center gap-2 py-2">
-                <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.4em]"><Translate text="Settlement Amount" /></span>
+                <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.3em]">Simulated Payout Preview</span>
                 <motion.span 
                   initial={{ scale: 0.9 }}
                   animate={{ scale: 1 }}
@@ -159,12 +218,9 @@ function ClaimAuditContent() {
                 >
                   ₹{Number(dynamicAmount).toLocaleString('en-IN')}
                 </motion.span>
-                <div className="flex items-center gap-2 mt-2">
-                  <div className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,1)]" />
-                  <span className="text-[10px] font-black text-emerald-500 uppercase tracking-widest italic leading-none">
-                    <Translate text="Instant Payout Executed" />
-                  </span>
-                </div>
+                <p className="text-[11px] font-medium text-white/60 mt-2 leading-relaxed">
+                  {evalMessage || "Recorded in browser sandbox history only. No real-money settlement was executed."}
+                </p>
               </div>
             </CardContent>
           </Card>
@@ -177,13 +233,12 @@ function ClaimAuditContent() {
               <Translate text="Return to Dashboard" />
               <ArrowRight className="w-5 h-5 group-hover:translate-x-2 transition-transform" />
             </span>
-            <div className="absolute inset-0 bg-gradient-to-r from-primary/10 to-transparent translate-x-[-100%] group-hover:translate-x-[100%] transition-transform duration-1000" />
           </Button>
 
-          <div className="flex items-center justify-center gap-4 text-white/10 uppercase font-black text-[8px] tracking-[0.5em]">
-             <span>TXID_{auditReceipt.txId}</span>
+          <div className="flex items-center justify-center gap-4 text-white/20 uppercase font-black text-[8px] tracking-[0.4em]">
+             <span>REF_{auditReceipt.txId}</span>
              <span>•</span>
-             <span>SANDBOX_{auditReceipt.blockNo}</span>
+             <span>LOCAL_SANDBOX_LOG</span>
           </div>
         </motion.div>
       </div>

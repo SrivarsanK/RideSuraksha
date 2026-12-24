@@ -191,12 +191,31 @@ export async function evaluateFraudRules(
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(6000),
   });
-  return response.json() as Promise<FraudEvaluationResult>;
+  const data = (await response.json()) as Partial<FraudEvaluationResult> & {
+    error?: string;
+    message?: string;
+  };
+  const validOutcomes = new Set(['APPROVED', 'MANUAL_AUDIT', 'REJECTED']);
+  if (
+    typeof data?.http_status !== 'number' ||
+    typeof data?.outcome !== 'string' ||
+    !validOutcomes.has(data.outcome) ||
+    typeof data?.reason !== 'string' ||
+    typeof data?.fraud_score !== 'number' ||
+    typeof data?.computed_ip_gps_distance_km !== 'number'
+  ) {
+    throw new Error(data?.message || `Oracle HTTP ${response.status}`);
+  }
+  return data as FraudEvaluationResult;
 }
 
 // Authenticated insurer/admin mutations (Clerk RS256 Bearer JWT required by Rust oracle)
-export const getFlaggedClaims = (bearerToken?: string) =>
-  fetchOracle<FraudAlert[]>('/api/v1/fraud/queue', undefined, bearerToken);
+export const getFlaggedClaims = (bearerToken: string) => {
+  if (!bearerToken || bearerToken.trim().length === 0) {
+    return Promise.reject(new Error('Insurer Clerk Bearer JWT required to read /api/v1/fraud/queue'));
+  }
+  return fetchOracle<FraudAlert[]>('/api/v1/fraud/queue', undefined, bearerToken);
+};
 
 export const resolveFlaggedClaim = (
   id: string,

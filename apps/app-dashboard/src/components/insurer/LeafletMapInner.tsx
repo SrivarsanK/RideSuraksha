@@ -53,7 +53,7 @@ function buildPopupHtml(zone: LiveZoneTelemetry, isPaused: boolean): string {
         </div>
         <div style="display: flex; justify-content: space-between;">
           <span>US AQI / PM2.5</span>
-          <strong style="color:#fff;">${w.us_aqi} / ${w.pm2_5} µg/m³</strong>
+          <strong style="color:#fff;">${w.us_aqi !== null ? `${w.us_aqi} / ${w.pm2_5 ?? '—'} µg/m³` : 'Unavailable'}</strong>
         </div>
         <div style="display: flex; justify-content: space-between; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 0.5rem;">
           <span>Sandbox Reserve / Liab</span>
@@ -128,7 +128,7 @@ export default function LeafletMapInner({ zones, tierFilter }: LeafletMapInnerPr
       const breached =
         zone.weather.rainfall_3h_mm > 50 ||
         zone.weather.apparent_temp_c > 45 ||
-        zone.weather.us_aqi > 300;
+        (zone.weather.us_aqi !== null && zone.weather.us_aqi > 300);
 
       const marker = L.circleMarker([zone.lat, zone.lng], {
         radius: breached ? 12 : zone.tier === 'RED' ? 9 : 8,

@@ -1,7 +1,8 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { ORACLE_API_URL } from '@/services/api';
+import { useDashboardStore } from '@/store/dashboardStore';
 
 type OracleStreamContextType = {
   isConnected: boolean;
@@ -18,6 +19,7 @@ export const useOracleStream = () => useContext(OracleStreamContext);
 export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   const [isConnected, setIsConnected] = useState(false);
   const [lastEventAt, setLastEventAt] = useState<string | null>(null);
+  const hasConnectedOnceRef = useRef(false);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
@@ -29,15 +31,40 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     source.addEventListener('oracle:connected', () => {
       setIsConnected(true);
       setLastEventAt(new Date().toISOString());
+      // On SSE reconnect, invalidate cached REST snapshots so panels re-sync.
+      if (hasConnectedOnceRef.current) {
+        useDashboardStore.getState().bumpRefreshVersion();
+      } else {
+        hasConnectedOnceRef.current = true;
+      }
     });
 
     source.addEventListener('oracle:poll', () => {
       setIsConnected(true);
       setLastEventAt(new Date().toISOString());
+      useDashboardStore.getState().bumpRefreshVersion();
+    });
+
+    source.addEventListener('zone:status', (evt) => {
+      setLastEventAt(new Date().toISOString());
+      try {
+        const parsed = JSON.parse((evt as MessageEvent).data);
+        const eventData = parsed?.data;
+        if (eventData?.zone_id && typeof eventData.issuances_paused === 'boolean') {
+          useDashboardStore
+            .getState()
+            .setZonePaused(eventData.zone_id, eventData.issuances_paused);
+        }
+      } catch {
+        // ignore malformed SSE frame
+      }
+      useDashboardStore.getState().bumpRefreshVersion();
     });
 
     source.addEventListener('trigger:fired', (evt) => {
       setLastEventAt(new Date().toISOString());
+      // Invalidate REST snapshots instead of pushing raw trigger events into gauge state.
+      useDashboardStore.getState().bumpRefreshVersion();
       try {
         const parsed = JSON.parse((evt as MessageEvent).data);
         const eventData = parsed?.data;

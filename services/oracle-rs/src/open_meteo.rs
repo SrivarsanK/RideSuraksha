@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::Utc;
+use chrono::{Duration as ChronoDuration, FixedOffset, NaiveDateTime, Timelike, Utc};
 use reqwest::Client;
 use serde::Deserialize;
 use tracing::{info, warn};
@@ -40,6 +40,7 @@ struct WeatherLocationResponse {
 
 #[derive(Debug, Deserialize)]
 struct WeatherCurrent {
+    time: Option<String>,
     temperature_2m: Option<f64>,
     apparent_temperature: Option<f64>,
     relative_humidity_2m: Option<f64>,
@@ -50,6 +51,8 @@ struct WeatherCurrent {
 
 #[derive(Debug, Deserialize)]
 struct WeatherHourly {
+    #[serde(default)]
+    time: Vec<String>,
     #[serde(default)]
     precipitation: Vec<Option<f64>>,
     #[serde(default)]
@@ -128,7 +131,7 @@ impl OpenMeteoClient {
         let lats = join_coords(zones.iter().map(|z| z.lat));
         let lngs = join_coords(zones.iter().map(|z| z.lng));
         let url = format!(
-            "{}?latitude={lats}&longitude={lngs}&current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,rain,weather_code&hourly=precipitation,apparent_temperature&forecast_days=3&timezone=Asia%2FKolkata",
+            "{}?latitude={lats}&longitude={lngs}&current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,rain,weather_code&hourly=precipitation,apparent_temperature&past_hours=6&forecast_hours=72&timezone=Asia%2FKolkata",
             self.weather_url
         );
 
@@ -194,6 +197,19 @@ fn parse_aqi_payload(raw: &str) -> Result<Vec<AqiLocationResponse>, String> {
         .map_err(|e| format!("failed to parse Open-Meteo AQI JSON: {e}"))
 }
 
+fn parse_open_meteo_local_time(raw: &str) -> Option<NaiveDateTime> {
+    NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%dT%H:%M")
+        .or_else(|_| NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%dT%H:%M:%S"))
+        .ok()
+}
+
+fn truncate_to_hour(dt: NaiveDateTime) -> NaiveDateTime {
+    dt.with_minute(0)
+        .and_then(|d| d.with_second(0))
+        .and_then(|d| d.with_nanosecond(0))
+        .unwrap_or(dt)
+}
+
 fn combine_reading(
     weather: &WeatherLocationResponse,
     aqi: Option<&AqiLocationResponse>,
@@ -211,50 +227,117 @@ fn combine_reading(
         .max(0.0);
     let weather_code = cur.and_then(|c| c.weather_code).unwrap_or(0);
 
-    let (rain_3h, rain_24h, peak_72h_heat) = if let Some(hourly) = weather.hourly.as_ref() {
-        let sum_3h: f64 = hourly
-            .precipitation
-            .iter()
-            .take(3)
-            .filter_map(|v| *v)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .sum();
-        let sum_24h: f64 = hourly
-            .precipitation
-            .iter()
-            .take(24)
-            .filter_map(|v| *v)
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .sum();
-        let max_heat = hourly
-            .apparent_temperature
-            .iter()
-            .take(72)
-            .filter_map(|v| *v)
-            .filter(|v| v.is_finite())
-            .fold(apparent, f64::max);
-        (sum_3h.max(rain_now), sum_24h.max(sum_3h), max_heat)
+    let ist_offset = FixedOffset::east_opt(5 * 3600 + 30 * 60).expect("valid IST offset");
+    let anchor_local = cur
+        .and_then(|c| c.time.as_deref())
+        .and_then(parse_open_meteo_local_time)
+        .unwrap_or_else(|| observed_at.with_timezone(&ist_offset).naive_local());
+    let anchor_hour = truncate_to_hour(anchor_local);
+
+    let (rain_1h, rain_3h, rain_24h, peak_72h_heat) = if let Some(hourly) = weather.hourly.as_ref()
+    {
+        if !hourly.time.is_empty() {
+            let mut recent_1h: Option<f64> = None;
+            let mut sum_3h = 0.0_f64;
+            let mut sum_24h = 0.0_f64;
+            let mut max_heat = apparent;
+
+            let win_3h_start = anchor_hour - ChronoDuration::hours(2);
+            let win_24h_end = anchor_hour + ChronoDuration::hours(24);
+            let win_72h_end = anchor_hour + ChronoDuration::hours(72);
+
+            for (idx, ts_raw) in hourly.time.iter().enumerate() {
+                let Some(ts) = parse_open_meteo_local_time(ts_raw) else {
+                    continue;
+                };
+
+                if let Some(Some(p)) = hourly.precipitation.get(idx)
+                    && p.is_finite()
+                    && *p >= 0.0
+                {
+                    if ts == anchor_hour {
+                        recent_1h = Some(*p);
+                    }
+                    if ts >= win_3h_start && ts <= anchor_hour {
+                        sum_3h += *p;
+                    }
+                    if ts >= anchor_hour && ts < win_24h_end {
+                        sum_24h += *p;
+                    }
+                }
+
+                if ts >= anchor_hour
+                    && ts < win_72h_end
+                    && let Some(Some(h)) = hourly.apparent_temperature.get(idx)
+                    && h.is_finite()
+                {
+                    max_heat = max_heat.max(*h);
+                }
+            }
+
+            let resolved_1h = recent_1h.unwrap_or(rain_now);
+            (resolved_1h, sum_3h.max(resolved_1h), sum_24h, max_heat)
+        } else {
+            let resolved_1h = hourly
+                .precipitation
+                .first()
+                .and_then(|v| *v)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(rain_now);
+            let sum_3h: f64 = hourly
+                .precipitation
+                .iter()
+                .take(3)
+                .filter_map(|v| *v)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .sum();
+            let sum_24h: f64 = hourly
+                .precipitation
+                .iter()
+                .take(24)
+                .filter_map(|v| *v)
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .sum();
+            let max_heat = hourly
+                .apparent_temperature
+                .iter()
+                .take(72)
+                .filter_map(|v| *v)
+                .filter(|v| v.is_finite())
+                .fold(apparent, f64::max);
+            (resolved_1h, sum_3h.max(resolved_1h), sum_24h, max_heat)
+        }
     } else {
-        (rain_now, rain_now, apparent)
+        (rain_now, rain_now, rain_now, apparent)
     };
 
     let aqi_cur = aqi.and_then(|a| a.current.as_ref());
     let us_aqi = aqi_cur
         .and_then(|a| a.us_aqi.or(a.european_aqi))
-        .unwrap_or(0.0)
-        .max(0.0);
-    let pm2_5 = aqi_cur.and_then(|a| a.pm2_5).unwrap_or(0.0).max(0.0);
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(round2);
+    let pm2_5 = aqi_cur
+        .and_then(|a| a.pm2_5)
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .map(round2);
+    let (aqi_source, aqi_observed_at) = if us_aqi.is_some() {
+        ("open-meteo-live".to_string(), Some(observed_at))
+    } else {
+        ("unavailable".to_string(), None)
+    };
 
     ZoneWeatherReading {
         temperature_c: round2(temp),
         apparent_temp_c: round2(apparent),
         humidity_percent: round2(humidity),
-        rainfall_1h_mm: round2(rain_now),
+        rainfall_1h_mm: round2(rain_1h),
         rainfall_3h_mm: round2(rain_3h),
         rainfall_24h_forecast_mm: round2(rain_24h),
         peak_72h_apparent_temp_c: round2(peak_72h_heat),
-        us_aqi: round2(us_aqi),
-        pm2_5: round2(pm2_5),
+        us_aqi,
+        pm2_5,
+        aqi_source,
+        aqi_observed_at,
         weather_code,
         data_source: "open-meteo-live".to_string(),
         observed_at,
@@ -270,19 +353,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_open_meteo_batch_and_single_payloads() {
+    fn parses_open_meteo_timestamp_windows_and_unavailable_aqi() {
         let single_weather = r#"{
             "current": {
+                "time": "2026-12-25T14:15",
                 "temperature_2m": 34.2,
                 "apparent_temperature": 41.8,
                 "relative_humidity_2m": 78.0,
-                "precipitation": 12.5,
-                "rain": 12.5,
+                "precipitation": 3.0,
+                "rain": 3.0,
                 "weather_code": 65
             },
             "hourly": {
-                "precipitation": [12.5, 21.0, 19.5, 5.0, null],
-                "apparent_temperature": [41.8, 43.2, 46.1]
+                "time": [
+                    "2026-12-25T10:00",
+                    "2026-12-25T11:00",
+                    "2026-12-25T12:00",
+                    "2026-12-25T13:00",
+                    "2026-12-25T14:00",
+                    "2026-12-25T15:00",
+                    "2026-12-25T16:00"
+                ],
+                "precipitation": [99.0, 50.0, 20.0, 21.0, 12.0, 5.0, 4.0],
+                "apparent_temperature": [50.0, 49.0, 40.0, 41.0, 41.8, 43.2, 46.1]
             }
         }"#;
         let single_aqi = r#"{
@@ -300,11 +393,24 @@ mod tests {
         let combined = combine_reading(&weather_vec[0], aqi_vec.first(), Utc::now());
         assert_eq!(combined.temperature_c, 34.2);
         assert_eq!(combined.apparent_temp_c, 41.8);
+        // 1h total is the 14:00 hourly slot (12.0), not the 15-minute current value (3.0)
+        assert_eq!(combined.rainfall_1h_mm, 12.0);
+        // 3h total is 12:00 + 13:00 + 14:00 = 53.0 (10:00/11:00 excluded!)
         assert_eq!(combined.rainfall_3h_mm, 53.0);
-        assert_eq!(combined.rainfall_24h_forecast_mm, 58.0);
+        // 24h forecast starts at 14:00: 12.0 + 5.0 + 4.0 = 21.0
+        assert_eq!(combined.rainfall_24h_forecast_mm, 21.0);
+        // 72h heat peak starts at 14:00: max(41.8, 43.2, 46.1) = 46.1 (10:00 50.0 excluded!)
         assert_eq!(combined.peak_72h_apparent_temp_c, 46.1);
-        assert_eq!(combined.us_aqi, 148.0);
+        assert_eq!(combined.us_aqi, Some(148.0));
+        assert_eq!(combined.aqi_source, "open-meteo-live");
         assert_eq!(combined.data_source, "open-meteo-live");
+
+        // Missing AQI batch produces None + "unavailable" rather than fake 0.0
+        let without_aqi = combine_reading(&weather_vec[0], None, Utc::now());
+        assert_eq!(without_aqi.us_aqi, None);
+        assert_eq!(without_aqi.pm2_5, None);
+        assert_eq!(without_aqi.aqi_source, "unavailable");
+        assert_eq!(without_aqi.aqi_observed_at, None);
 
         let batch_weather = format!("[{single_weather}, {single_weather}]");
         let parsed_batch = parse_weather_payload(&batch_weather).expect("parse batch");

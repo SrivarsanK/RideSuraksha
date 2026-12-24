@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { getChennaiZonesLive } from '@/services/api';
 import type { LiveZoneTelemetry } from '@/lib/open-meteo-fallback';
 import { CHENNAI_ZONES, type ZoneTier } from '@/data/chennaiZones';
+import { useDashboardStore } from '@/store/dashboardStore';
 
 const LeafletMapInner = dynamic(() => import('./LeafletMapInner'), {
   ssr: false,
@@ -48,6 +49,8 @@ function buildOfflineZones(): LiveZoneTelemetry[] {
       peak_72h_apparent_temp_c: 37,
       us_aqi: 78,
       pm2_5: 24,
+      aqi_source: 'offline-baseline',
+      aqi_observed_at: null,
       weather_code: 2,
       data_source: 'offline-baseline',
       observed_at: now,
@@ -57,9 +60,11 @@ function buildOfflineZones(): LiveZoneTelemetry[] {
 
 export function ZoneRiskMap({ className }: { className?: string }) {
   const [zones, setZones] = useState<LiveZoneTelemetry[]>(() => buildOfflineZones());
-  const [oracleSource, setOracleSource] = useState<string>('loading');
+  const [oracleSource, setOracleSource] = useState<string>('offline-baseline');
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [tierFilter, setTierFilter] = useState<'ALL' | ZoneTier>('ALL');
   const [refreshing, setRefreshing] = useState(false);
+  const refreshVersion = useDashboardStore((s) => s.refreshVersion);
 
   const loadZones = async () => {
     setRefreshing(true);
@@ -68,9 +73,10 @@ export function ZoneRiskMap({ className }: { className?: string }) {
       if (resp.zones.length > 0) {
         setZones(resp.zones);
         setOracleSource(resp.oracle_source);
+        setRefreshError(null);
       }
     } catch {
-      setOracleSource('offline-baseline');
+      setRefreshError('Refresh failed; retaining last loaded telemetry snapshot');
     } finally {
       setRefreshing(false);
     }
@@ -83,15 +89,18 @@ export function ZoneRiskMap({ className }: { className?: string }) {
         if (active && resp.zones.length > 0) {
           setZones(resp.zones);
           setOracleSource(resp.oracle_source);
+          setRefreshError(null);
         }
       })
       .catch(() => {
-        if (active) setOracleSource('offline-baseline');
+        if (active) {
+          setRefreshError('Live telemetry unavailable; showing retained snapshot');
+        }
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [refreshVersion]);
 
   const counts = {
     ALL: zones.length,
@@ -155,10 +164,17 @@ export function ZoneRiskMap({ className }: { className?: string }) {
       </div>
 
       <footer className="mt-4 flex flex-wrap items-center justify-between gap-4 shrink-0">
-        <p className="text-[10px] font-bold text-muted-foreground/60 uppercase tracking-widest flex items-center gap-2">
-          <Globe className="size-3 text-secondary" />
-          Telemetry Source: <span className="text-white">{oracleSource}</span>
-        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <p className="text-[10px] font-bold text-muted-foreground/60 uppercase tracking-widest flex items-center gap-2">
+            <Globe className="size-3 text-secondary" />
+            Telemetry Source: <span className="text-white">{oracleSource}</span>
+          </p>
+          {refreshError && (
+            <span className="text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300">
+              {refreshError}
+            </span>
+          )}
+        </div>
         <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-secondary">
           <ShieldCheck className="size-3.5" />
           IRDAI Sandbox Read-Only View

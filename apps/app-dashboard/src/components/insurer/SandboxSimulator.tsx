@@ -60,6 +60,7 @@ export function SandboxSimulator() {
   const [accuracyM, setAccuracyM] = useState(35);
   const [claimCount24h, setClaimCount24h] = useState(1);
   const [fraudResult, setFraudResult] = useState<FraudEvaluationResult | null>(null);
+  const [fraudSource, setFraudSource] = useState<'oracle' | 'local-fallback' | null>(null);
 
   // Actuarial pricing quote state
   const [coverageDays, setCoverageDays] = useState(7);
@@ -139,18 +140,25 @@ export function SandboxSimulator() {
         device_claim_count_24h: claimCount24h,
       });
       setFraudResult(result);
+      setFraudSource('oracle');
     } catch {
-      // Exact deterministic parity fallback if local Rust oracle is stopped
+      setFraudSource('local-fallback');
+      // Exact deterministic parity fallback mirroring services/oracle-rs/src/fraud.rs
+      const distKm = Number.isFinite(ipGpsKm) && ipGpsKm >= 0 ? ipGpsKm : 0;
+      const roundedDist = Math.round(distKm * 100) / 100;
       if (gyroVariance === 0) {
-        setFraudResult({ http_status: 403, outcome: 'REJECTED', rule_code: 'ERR_01', reason: 'Emulator detected', fraud_score: 0.95, computed_ip_gps_distance_km: ipGpsKm });
-      } else if (ipGpsKm > 100) {
-        setFraudResult({ http_status: 403, outcome: 'REJECTED', rule_code: 'ERR_02', reason: 'VPN or proxy detected', fraud_score: 0.9, computed_ip_gps_distance_km: ipGpsKm });
+        setFraudResult({ http_status: 403, outcome: 'REJECTED', rule_code: 'ERR_01', reason: 'Emulator detected', fraud_score: 0.95, computed_ip_gps_distance_km: roundedDist });
+      } else if (distKm > 100) {
+        setFraudResult({ http_status: 403, outcome: 'REJECTED', rule_code: 'ERR_02', reason: 'VPN or proxy detected', fraud_score: 0.9, computed_ip_gps_distance_km: roundedDist });
       } else if (claimCount24h > 2) {
-        setFraudResult({ http_status: 403, outcome: 'REJECTED', rule_code: 'ERR_03', reason: 'Device farm detected', fraud_score: 0.92, computed_ip_gps_distance_km: ipGpsKm });
+        setFraudResult({ http_status: 403, outcome: 'REJECTED', rule_code: 'ERR_03', reason: 'Device farm detected', fraud_score: 0.92, computed_ip_gps_distance_km: roundedDist });
       } else if (accuracyM > 1500) {
-        setFraudResult({ http_status: 202, outcome: 'MANUAL_AUDIT', rule_code: 'ERR_04', reason: 'Location unverified. Submit photo proof.', fraud_score: 0.62, computed_ip_gps_distance_km: ipGpsKm });
+        setFraudResult({ http_status: 202, outcome: 'MANUAL_AUDIT', rule_code: 'ERR_04', reason: 'Location unverified. Submit photo proof.', fraud_score: 0.62, computed_ip_gps_distance_km: roundedDist });
       } else {
-        setFraudResult({ http_status: 200, outcome: 'APPROVED', reason: 'Payout initiated.', fraud_score: 0.12, computed_ip_gps_distance_km: ipGpsKm });
+        const clampedAcc = Math.min(Math.max(accuracyM, 0), 1500);
+        const rawScore = (distKm / 100) * 0.15 + (clampedAcc / 1500) * 0.12;
+        const lowRiskScore = Math.round(Math.min(Math.max(rawScore, 0.04), 0.28) * 100) / 100;
+        setFraudResult({ http_status: 200, outcome: 'APPROVED', reason: 'Payout initiated.', fraud_score: lowRiskScore, computed_ip_gps_distance_km: roundedDist });
       }
     }
   };
@@ -406,7 +414,9 @@ export function SandboxSimulator() {
                 <XCircle className="size-4 text-rose-400" />
               )}
               <span className="font-black text-white">
-                HTTP {fraudResult.http_status} · {fraudResult.outcome}
+                {fraudSource === 'local-fallback'
+                  ? `LOCAL FALLBACK · ${fraudResult.outcome}`
+                  : `ORACLE HTTP ${fraudResult.http_status} · ${fraudResult.outcome}`}
                 {fraudResult.rule_code ? ` (${fraudResult.rule_code})` : ''}
               </span>
               <span className="text-white/70">{fraudResult.reason}</span>

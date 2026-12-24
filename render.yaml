@@ -21,6 +21,11 @@ services:
         value: "true"
       - key: TRUST_PROXY
         value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      # Mount a persistent disk at /data in production so sandbox payouts and audit logs survive restarts
+      - key: STATE_DIR
+        value: "/data"
       - key: POLL_INTERVAL_SECS
         value: "300"
       - key: RATE_LIMIT_READ_RPM

@@ -1,7 +1,12 @@
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
+use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::Utc;
@@ -12,12 +17,15 @@ use rsa::traits::PublicKeyParts as _;
 use rsa::{RsaPrivateKey, RsaPublicKey};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use ridesuraksha_oracle::auth::{ClerkJwtVerifier, JwkKey, JwksDocument};
 use ridesuraksha_oracle::config::AppConfig;
 use ridesuraksha_oracle::routes::build_router;
 use ridesuraksha_oracle::state::AppState;
+use ridesuraksha_oracle::triggers::ZoneWeatherReading;
 
 struct TestRsaSigner {
     kid: String,
@@ -84,11 +92,66 @@ impl TestRsaSigner {
 
         encode(&header, &claims, &self.encoding_key).expect("sign test RS256 token")
     }
+
+    fn sign_v2_org_role(&self, sub: &str, org_rol: &str) -> String {
+        #[derive(Serialize)]
+        struct ClaimsV2<'a> {
+            sub: &'a str,
+            iss: &'a str,
+            exp: usize,
+            nbf: usize,
+            o: Value,
+        }
+
+        let now = Utc::now().timestamp();
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(self.kid.clone());
+
+        let claims = ClaimsV2 {
+            sub,
+            iss: "https://clerk.ridesuraksha.test",
+            exp: (now + 600) as usize,
+            nbf: (now - 10) as usize,
+            o: json!({ "id": "org_1", "rol": org_rol }),
+        };
+
+        encode(&header, &claims, &self.encoding_key).expect("sign v2 test RS256 token")
+    }
+
+    fn sign_with_kid(&self, sub: &str, kid: &str) -> String {
+        #[derive(Serialize)]
+        struct Claims<'a> {
+            sub: &'a str,
+            iss: &'a str,
+            exp: usize,
+            nbf: usize,
+            role: &'a str,
+        }
+
+        let now = Utc::now().timestamp();
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(kid.to_string());
+
+        let claims = Claims {
+            sub,
+            iss: "https://clerk.ridesuraksha.test",
+            exp: (now + 600) as usize,
+            nbf: (now - 10) as usize,
+            role: "INSURER",
+        };
+
+        encode(&header, &claims, &self.encoding_key).expect("sign custom kid token")
+    }
 }
 
-fn build_test_app(signer: Option<&TestRsaSigner>, rate_limit_read_rpm: u32) -> axum::Router {
+fn build_test_state(
+    signer: Option<&TestRsaSigner>,
+    rate_limit_read_rpm: u32,
+    state_dir: Option<PathBuf>,
+) -> AppState {
     let mut cfg = AppConfig::for_testing();
     cfg.rate_limit_read_rpm = rate_limit_read_rpm;
+    cfg.state_dir = state_dir;
     let verifier = match signer {
         Some(s) => ClerkJwtVerifier::from_static_jwks(
             &s.jwks,
@@ -98,8 +161,11 @@ fn build_test_app(signer: Option<&TestRsaSigner>, rate_limit_read_rpm: u32) -> a
         .expect("static jwks"),
         None => ClerkJwtVerifier::new(None, None, None).expect("empty verifier"),
     };
-    let state = AppState::new(cfg, verifier).expect("state");
-    build_router(state)
+    AppState::new(cfg, verifier).expect("state")
+}
+
+fn build_test_app(signer: Option<&TestRsaSigner>, rate_limit_read_rpm: u32) -> axum::Router {
+    build_router(build_test_state(signer, rate_limit_read_rpm, None))
 }
 
 async fn response_json(resp: axum::response::Response) -> Value {
@@ -445,4 +511,379 @@ async fn rate_limiting_returns_429_with_retry_after() {
         .expect("resp");
     assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(blocked.headers().contains_key("retry-after"));
+}
+
+#[tokio::test]
+async fn durable_ledger_persists_payouts_audit_and_ops_across_restarts_with_full_idempotency() {
+    let signer = TestRsaSigner::generate();
+    let admin_jwt = signer.sign("user_admin_durable", Some("ADMIN"), 600);
+    let temp_dir = std::env::temp_dir().join(format!("ridesuraksha-test-{}", Uuid::new_v4()));
+
+    let payout_payload = json!({
+        "idempotency_key": "SBX-DURABLE-2026-0001",
+        "worker_token": "wkr_sha256_durable_01",
+        "zone_id": "CH-RED-01",
+        "trigger_type": "RAINFALL",
+        "amount_inr": 800
+    });
+
+    let original_id: String;
+    {
+        let state1 = build_test_state(Some(&signer), 200, Some(temp_dir.clone()));
+        let app1 = build_router(state1.clone());
+
+        // Commit sandbox payout
+        let r_pay = app1
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/sandbox/payouts")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {admin_jwt}"))
+                    .body(Body::from(payout_payload.to_string()))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(r_pay.status(), StatusCode::CREATED);
+        let b_pay = response_json(r_pay).await;
+        original_id = b_pay["record"]["id"].as_str().expect("id").to_string();
+
+        // Pause CH-RED-01 and resolve SANDBOX-FRD-001
+        let r_pause = app1
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri("/api/v1/zones/CH-RED-01/pause")
+                    .header("authorization", format!("Bearer {admin_jwt}"))
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(r_pause.status(), StatusCode::OK);
+
+        let r_fraud = app1
+            .oneshot(
+                Request::builder()
+                    .method(Method::PATCH)
+                    .uri("/api/v1/fraud/SANDBOX-FRD-001/resolve")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {admin_jwt}"))
+                    .body(Body::from(json!({ "decision": "APPROVED" }).to_string()))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(r_fraud.status(), StatusCode::OK);
+
+        // Append >500 audit entries to confirm zero eviction on disk
+        for idx in 0..510 {
+            state1
+                .record_audit(
+                    "BULK_AUDIT_TEST",
+                    "user_admin_durable",
+                    None,
+                    format!("entry {idx}"),
+                )
+                .expect("persist audit");
+        }
+    }
+
+    // Restart with a brand-new AppState pointing at the same durable state directory
+    let state2 = build_test_state(Some(&signer), 200, Some(temp_dir.clone()));
+    let app2 = build_router(state2);
+
+    // 1. Replay identical payout after restart recovers original receipt ID
+    let r_replay = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/sandbox/payouts")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {admin_jwt}"))
+                .body(Body::from(payout_payload.to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_replay.status(), StatusCode::OK);
+    let b_replay = response_json(r_replay).await;
+    assert_eq!(b_replay["idempotent_replay"], true);
+    assert_eq!(b_replay["record"]["id"], original_id);
+
+    // 2. Same worker + amount but different zone_id -> 409 Conflict
+    let mut diff_zone = payout_payload.clone();
+    diff_zone["zone_id"] = json!("CH-ORG-01");
+    let r_diff_zone = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/sandbox/payouts")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {admin_jwt}"))
+                .body(Body::from(diff_zone.to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_diff_zone.status(), StatusCode::CONFLICT);
+
+    // 3. Same worker + amount + zone_id but different trigger_type -> 409 Conflict
+    let mut diff_trigger = payout_payload;
+    diff_trigger["trigger_type"] = json!("FLOOD");
+    let r_diff_trigger = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/v1/sandbox/payouts")
+                .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {admin_jwt}"))
+                .body(Body::from(diff_trigger.to_string()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_diff_trigger.status(), StatusCode::CONFLICT);
+
+    // 4. Paused zone persisted across restart
+    let r_zone = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/zones/CH-RED-01")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(response_json(r_zone).await["issuances_paused"], true);
+
+    // 5. Fraud resolution persisted across restart
+    let r_queue = app2
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/fraud/queue")
+                .header("authorization", format!("Bearer {admin_jwt}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    let queue_json = response_json(r_queue).await;
+    let first_item = queue_json
+        .as_array()
+        .expect("array")
+        .iter()
+        .find(|item| item["id"] == "SANDBOX-FRD-001")
+        .expect("item");
+    assert_eq!(first_item["status"], "APPROVED");
+
+    // 6. Audit trail retained >500 entries with zero eviction across restart
+    let r_audit = app2
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/audit?limit=600")
+                .header("authorization", format!("Bearer {admin_jwt}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    let audit_arr = response_json(r_audit).await;
+    let entries = audit_arr.as_array().expect("audit array");
+    assert!(entries.len() >= 513);
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["action"] == "SANDBOX_PAYOUT_CREATED")
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[tokio::test]
+async fn remote_auth_requires_issuer_supports_v2_org_role_and_throttles_unknown_kid() {
+    // 1. Remote verifier without CLERK_ISSUER must fail closed (is_configured == false)
+    let missing_issuer = ClerkJwtVerifier::new(
+        Some("https://example.invalid/.well-known/jwks.json".to_string()),
+        None,
+        None,
+    )
+    .expect("construct verifier");
+    assert!(!missing_issuer.is_configured());
+    assert!(missing_issuer.verify_token("not-even-used").await.is_err());
+
+    // 2. Clerk v2 `o.rol` claim authorizes insurer ops
+    let signer = TestRsaSigner::generate();
+    let v2_token = signer.sign_v2_org_role("user_v2_org_admin", "org:insurer");
+    let app = build_test_app(Some(&signer), 120);
+    let r_v2 = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/audit")
+                .header("authorization", format!("Bearer {v2_token}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_v2.status(), StatusCode::OK);
+
+    // 3. Unknown kid triggers at most ONE remote JWKS refresh within cooldown window
+    let hits = Arc::new(AtomicUsize::new(0));
+    let jwks_payload = serde_json::to_string(&json!({
+        "keys": signer.jwks.keys.iter().map(|k| json!({
+            "kid": k.kid, "kty": k.kty, "n": k.n, "e": k.e
+        })).collect::<Vec<_>>()
+    }))
+    .expect("serialize jwks");
+
+    let hits_clone = hits.clone();
+    let jwks_app = axum::Router::new().route(
+        "/jwks.json",
+        get(move || {
+            let hits = hits_clone.clone();
+            let body = jwks_payload.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/json")],
+                    body,
+                )
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let jwks_server = tokio::spawn(async move {
+        let _ = axum::serve(listener, jwks_app).await;
+    });
+
+    let remote_verifier = ClerkJwtVerifier::new(
+        Some(format!("http://{addr}/jwks.json")),
+        Some("https://clerk.ridesuraksha.test".to_string()),
+        None,
+    )
+    .expect("remote verifier");
+    assert!(remote_verifier.is_configured());
+
+    let forged_unknown_kid = signer.sign_with_kid("user_1", "unknown-kid-999");
+    for _ in 0..5 {
+        let res = remote_verifier.verify_token(&forged_unknown_kid).await;
+        assert!(res.is_err());
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Valid kid already in cache still verifies with zero extra JWKS hits
+    let valid_token = signer.sign("user_insurer_ok", Some("INSURER"), 600);
+    let verified = remote_verifier
+        .verify_token(&valid_token)
+        .await
+        .expect("cached valid key verifies");
+    assert_eq!(verified.user_id, "user_insurer_ok");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    jwks_server.abort();
+}
+
+#[tokio::test]
+async fn forecasts_cover_all_62_zones_and_trigger_gauges_reflect_current_readings_only() {
+    let signer = TestRsaSigner::generate();
+    let admin_jwt = signer.sign("user_admin_gauge", Some("ADMIN"), 600);
+    let state = build_test_state(Some(&signer), 120, None);
+
+    // Inject ONE breached rainfall zone and clear AQI across all zones to test unavailable AQI
+    {
+        let mut store = state.store.write().await;
+        let now = Utc::now();
+        for reading in store.readings.values_mut() {
+            reading.us_aqi = None;
+            reading.pm2_5 = None;
+            reading.aqi_source = "unavailable".to_string();
+        }
+        let mut heavy = ZoneWeatherReading::baseline_offline(now);
+        heavy.rainfall_3h_mm = 62.0;
+        heavy.us_aqi = None;
+        heavy.pm2_5 = None;
+        heavy.aqi_source = "unavailable".to_string();
+        heavy.data_source = "open-meteo-live".to_string();
+        store.readings.insert("CH-RED-01".to_string(), heavy);
+        store.oracle_source = "open-meteo-live".to_string();
+    }
+
+    let app = build_router(state);
+
+    // Fire 2 sandbox simulations — these must NOT inflate current-reading gauges
+    for _ in 0..2 {
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/v1/simulation/trigger")
+                    .header("content-type", "application/json")
+                    .header("authorization", format!("Bearer {admin_jwt}"))
+                    .body(Body::from(
+                        json!({
+                            "zone_id": "CH-RED-02",
+                            "trigger_type": "RAINFALL",
+                            "magnitude": 80.0
+                        })
+                        .to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+    }
+
+    let trig_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/triggers")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    let trig = response_json(trig_resp).await;
+    let gauges = trig["summary_gauges"].as_array().expect("gauges");
+    let rain_gauge = gauges
+        .iter()
+        .find(|g| g["id"] == "TRIGGER_RAINFALL")
+        .expect("rain gauge");
+    // Only CH-RED-01 is actually breached in current readings (simulations on CH-RED-02 excluded)
+    let expected_policies = ridesuraksha_oracle::zones::find_zone("CH-RED-01")
+        .expect("zone")
+        .sandbox_active_policies;
+    assert_eq!(rain_gauge["affectedWorkers"], expected_policies);
+
+    let aqi_gauge = gauges
+        .iter()
+        .find(|g| g["id"] == "TRIGGER_AQI")
+        .expect("aqi gauge");
+    assert_eq!(aqi_gauge["currentValue"], "Unavailable");
+    assert_eq!(aqi_gauge["dataSource"], "unavailable");
+
+    // Forecast returns all 62 Chennai zones (display slicing stays in frontend)
+    let fc_resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/forecast/72hr")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    let forecasts = response_json(fc_resp).await;
+    assert_eq!(forecasts.as_array().expect("forecasts").len(), 62);
 }

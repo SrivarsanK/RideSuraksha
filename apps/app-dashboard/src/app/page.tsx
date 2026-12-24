@@ -290,7 +290,7 @@ export default function HomePage() {
               { label: "Chennai Zones", val: "62", color: "text-primary" },
               { label: "Rust RAM Footprint", val: "~18MB", color: "text-white" },
               { label: "Risk Tiers", val: "3", color: "text-secondary" },
-              { label: "PII Stored", val: "Zero", color: "text-white" },
+              { label: "Aadhaar / PAN", val: "None", color: "text-white" },
             ].map((stat, i) => (
               <div key={i} className="p-8 rounded-[2rem] glass-strong border border-white/5 hover:border-white/20 transition-all duration-500 flex flex-col justify-center items-center lg:items-start min-w-[200px] relative group/stat overflow-hidden">
                 <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent opacity-0 group-hover/stat:opacity-100 transition-opacity" />

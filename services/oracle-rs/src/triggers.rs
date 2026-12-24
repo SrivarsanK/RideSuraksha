@@ -93,8 +93,10 @@ pub struct ZoneWeatherReading {
     pub rainfall_3h_mm: f64,
     pub rainfall_24h_forecast_mm: f64,
     pub peak_72h_apparent_temp_c: f64,
-    pub us_aqi: f64,
-    pub pm2_5: f64,
+    pub us_aqi: Option<f64>,
+    pub pm2_5: Option<f64>,
+    pub aqi_source: String,
+    pub aqi_observed_at: Option<DateTime<Utc>>,
     pub weather_code: u16,
     pub data_source: String,
     pub observed_at: DateTime<Utc>,
@@ -110,8 +112,10 @@ impl ZoneWeatherReading {
             rainfall_3h_mm: 0.0,
             rainfall_24h_forecast_mm: 2.0,
             peak_72h_apparent_temp_c: 37.0,
-            us_aqi: 78.0,
-            pm2_5: 24.0,
+            us_aqi: Some(78.0),
+            pm2_5: Some(24.0),
+            aqi_source: "offline-baseline".to_string(),
+            aqi_observed_at: None,
             weather_code: 2,
             data_source: "offline-baseline".to_string(),
             observed_at: now,
@@ -172,15 +176,16 @@ pub fn evaluate_zone_reading(
     is_simulated: bool,
 ) -> Vec<ParametricTriggerEvent> {
     let metrics = [
-        (TriggerType::Rainfall, reading.rainfall_3h_mm),
-        (TriggerType::HeatIndex, reading.apparent_temp_c),
+        (TriggerType::Rainfall, Some(reading.rainfall_3h_mm)),
+        (TriggerType::HeatIndex, Some(reading.apparent_temp_c)),
         (TriggerType::Aqi, reading.us_aqi),
-        (TriggerType::Flood, reading.rainfall_24h_forecast_mm),
+        (TriggerType::Flood, Some(reading.rainfall_24h_forecast_mm)),
     ];
 
     metrics
         .into_iter()
-        .filter_map(|(trigger_type, actual)| {
+        .filter_map(|(trigger_type, actual_opt)| {
+            let actual = actual_opt?;
             let (status, progress_percent, payout_per_worker_inr) =
                 evaluate_metric(trigger_type, actual);
             if status == TriggerStatus::Normal {
@@ -195,6 +200,11 @@ pub fn evaluate_zone_reading(
                 ((affected_workers as f64 * payout_per_worker_inr as f64) / 100_000.0 * 100.0)
                     .round()
                     / 100.0;
+            let data_source = if trigger_type == TriggerType::Aqi {
+                reading.aqi_source.clone()
+            } else {
+                reading.data_source.clone()
+            };
 
             Some(ParametricTriggerEvent {
                 id: format!("TRG-{}", Uuid::new_v4().simple()),
@@ -212,7 +222,7 @@ pub fn evaluate_zone_reading(
                 payout_per_worker_inr,
                 affected_workers,
                 estimated_payout_lakhs,
-                data_source: reading.data_source.clone(),
+                data_source,
                 is_simulated,
                 timestamp: reading.observed_at,
             })
@@ -315,8 +325,10 @@ mod tests {
             rainfall_3h_mm: 58.0,
             rainfall_24h_forecast_mm: 72.0,
             peak_72h_apparent_temp_c: 47.0,
-            us_aqi: 120.0,
-            pm2_5: 42.0,
+            us_aqi: Some(120.0),
+            pm2_5: Some(42.0),
+            aqi_source: "open-meteo-live".to_string(),
+            aqi_observed_at: Some(Utc::now()),
             weather_code: 95,
             data_source: "open-meteo-live".to_string(),
             observed_at: Utc::now(),

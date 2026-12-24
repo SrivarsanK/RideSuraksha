@@ -9,12 +9,12 @@ interface StepIndicatorProps {
 }
 
 const steps = [
-  { id: 1, name: "Partner" },
-  { id: 2, name: "Worker Token" },
-  { id: 3, name: "Alerts" },
-  { id: 4, name: "Zones" },
-  { id: 5, name: "Sandbox Plan" },
-  { id: 6, name: "Sandbox UPI" },
+  { id: 1, name: "onboarding.stepPartner" },
+  { id: 2, name: "onboarding.stepWorkerToken" },
+  { id: 3, name: "onboarding.stepAlerts" },
+  { id: 4, name: "onboarding.stepZones" },
+  { id: 5, name: "onboarding.stepSandboxPlan" },
+  { id: 6, name: "onboarding.stepSandboxUpi" },
 ];
 
 export function StepIndicator({ currentStep }: StepIndicatorProps) {

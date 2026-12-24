@@ -4,23 +4,25 @@ use std::time::Instant;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{RwLock, broadcast};
+use tokio::sync::{RwLock, broadcast, watch};
 use uuid::Uuid;
 
 use crate::auth::ClerkJwtVerifier;
 use crate::config::AppConfig;
+use crate::error::ApiError;
 use crate::fraud::{FlaggedClaimItem, initial_sandbox_fraud_queue};
 use crate::open_meteo::OpenMeteoClient;
 use crate::rate_limit::IpRateLimiter;
+use crate::storage::{DurableLedger, LoadedLedgerState, apply_fraud_resolutions};
 use crate::triggers::{
     ParametricTriggerEvent, TriggerStatus, TriggerType, ZoneWeatherReading, evaluate_zone_reading,
 };
 use crate::zones::CHENNAI_ZONES;
 
 const MAX_EVENTS_HISTORY: usize = 300;
-const MAX_AUDIT_HISTORY: usize = 500;
 const TRIGGER_COOLDOWN_MINUTES: i64 = 30;
 
+/// Public SSE telemetry stream messages (never expose operator identities or internal fraud dispositions).
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "event", content = "data")]
 pub enum StreamMessage {
@@ -37,19 +39,11 @@ pub enum StreamMessage {
     ZoneStatusChanged {
         zone_id: String,
         issuances_paused: bool,
-        actor_id: String,
-        timestamp: DateTime<Utc>,
-    },
-    #[serde(rename = "fraud:resolved")]
-    FraudResolved {
-        claim_id: String,
-        decision: String,
-        actor_id: String,
         timestamp: DateTime<Utc>,
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuditLogEntry {
     pub id: String,
     pub action: String,
@@ -57,6 +51,24 @@ pub struct AuditLogEntry {
     pub zone_id: Option<String>,
     pub detail: String,
     pub timestamp: DateTime<Utc>,
+}
+
+impl AuditLogEntry {
+    pub fn new(
+        action: impl Into<String>,
+        actor_id: impl Into<String>,
+        zone_id: Option<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: format!("AUD-{}", Uuid::new_v4().simple()),
+            action: action.into(),
+            actor_id: actor_id.into(),
+            zone_id,
+            detail: detail.into(),
+            timestamp: Utc::now(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,14 +91,13 @@ pub struct OracleStore {
     pub paused_zones: HashSet<String>,
     pub fraud_queue: Vec<FlaggedClaimItem>,
     pub sandbox_payouts: HashMap<String, SandboxPayoutRecord>,
-    pub audit_log: VecDeque<AuditLogEntry>,
     pub last_poll_at: Option<DateTime<Utc>>,
     pub oracle_source: String,
     pub simulated_payout_lakhs: f64,
 }
 
 impl OracleStore {
-    pub fn new() -> Self {
+    pub fn from_loaded(loaded: LoadedLedgerState) -> Self {
         let now = Utc::now();
         let mut readings = HashMap::with_capacity(CHENNAI_ZONES.len());
         for zone in &CHENNAI_ZONES {
@@ -96,14 +107,16 @@ impl OracleStore {
             );
         }
 
+        let mut fraud_queue = initial_sandbox_fraud_queue();
+        apply_fraud_resolutions(&mut fraud_queue, &loaded.fraud_resolutions);
+
         Self {
             readings,
             events: VecDeque::with_capacity(MAX_EVENTS_HISTORY),
             cooldowns: HashMap::new(),
-            paused_zones: HashSet::new(),
-            fraud_queue: initial_sandbox_fraud_queue(),
-            sandbox_payouts: HashMap::new(),
-            audit_log: VecDeque::with_capacity(MAX_AUDIT_HISTORY),
+            paused_zones: loaded.paused_zones,
+            fraud_queue,
+            sandbox_payouts: loaded.sandbox_payouts,
             last_poll_at: None,
             oracle_source: "initializing".to_string(),
             simulated_payout_lakhs: 0.0,
@@ -116,32 +129,6 @@ impl OracleStore {
         }
         self.events.push_front(event);
     }
-
-    pub fn push_audit(
-        &mut self,
-        action: impl Into<String>,
-        actor_id: impl Into<String>,
-        zone_id: Option<String>,
-        detail: impl Into<String>,
-    ) {
-        if self.audit_log.len() >= MAX_AUDIT_HISTORY {
-            self.audit_log.pop_back();
-        }
-        self.audit_log.push_front(AuditLogEntry {
-            id: format!("AUD-{}", Uuid::new_v4().simple()),
-            action: action.into(),
-            actor_id: actor_id.into(),
-            zone_id,
-            detail: detail.into(),
-            timestamp: Utc::now(),
-        });
-    }
-}
-
-impl Default for OracleStore {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 #[derive(Clone)]
@@ -149,11 +136,13 @@ pub struct AppState {
     pub config: Arc<AppConfig>,
     pub started_at: Instant,
     pub store: Arc<RwLock<OracleStore>>,
+    pub ledger: Arc<DurableLedger>,
     pub verifier: ClerkJwtVerifier,
     pub open_meteo: OpenMeteoClient,
     pub read_limiter: IpRateLimiter,
     pub write_limiter: IpRateLimiter,
     pub stream_tx: broadcast::Sender<StreamMessage>,
+    pub shutdown_tx: watch::Sender<bool>,
 }
 
 impl AppState {
@@ -162,64 +151,125 @@ impl AppState {
             config.open_meteo_weather_url.clone(),
             config.open_meteo_aqi_url.clone(),
         )?;
-        let read_limiter = IpRateLimiter::new(config.rate_limit_read_rpm, config.trust_proxy);
-        let write_limiter = IpRateLimiter::new(config.rate_limit_write_rpm, config.trust_proxy);
+        let (ledger, loaded) = DurableLedger::open(config.state_dir.clone())?;
+        let read_limiter = IpRateLimiter::new(
+            config.rate_limit_read_rpm,
+            config.trust_proxy,
+            config.trusted_proxy_hops,
+        );
+        let write_limiter = IpRateLimiter::new(
+            config.rate_limit_write_rpm,
+            config.trust_proxy,
+            config.trusted_proxy_hops,
+        );
         let (stream_tx, _) = broadcast::channel(128);
+        let (shutdown_tx, _) = watch::channel(false);
 
         Ok(Self {
             config: Arc::new(config),
             started_at: Instant::now(),
-            store: Arc::new(RwLock::new(OracleStore::new())),
+            store: Arc::new(RwLock::new(OracleStore::from_loaded(loaded))),
+            ledger: Arc::new(ledger),
             verifier,
             open_meteo,
             read_limiter,
             write_limiter,
             stream_tx,
+            shutdown_tx,
         })
+    }
+
+    pub fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
+        self.shutdown_tx.subscribe()
+    }
+
+    pub fn record_audit(
+        &self,
+        action: impl Into<String>,
+        actor_id: impl Into<String>,
+        zone_id: Option<String>,
+        detail: impl Into<String>,
+    ) -> Result<AuditLogEntry, ApiError> {
+        let entry = AuditLogEntry::new(action, actor_id, zone_id, detail);
+        self.ledger.append_audit(&entry).map_err(|e| {
+            ApiError::ServiceUnavailable(format!("failed to persist audit log: {e}"))
+        })?;
+        Ok(entry)
     }
 
     pub async fn run_live_poll(&self, actor_id: &str) -> Result<(usize, usize), String> {
         let fresh_readings = self.open_meteo.fetch_all_chennai_zones().await?;
         let now = Utc::now();
         let mut fired_events = Vec::new();
-        let updated_count = fresh_readings.len();
+        let mut updated_count = 0_usize;
 
         {
             let mut store = self.store.write().await;
             for zone in &CHENNAI_ZONES {
-                if let Some(reading) = fresh_readings.get(zone.id) {
-                    let evaluated = evaluate_zone_reading(zone, reading, false);
-                    for event in evaluated {
-                        if event.status == TriggerStatus::Triggered {
-                            let key = (event.trigger_type, event.zone_id.clone());
-                            let in_cooldown = store.cooldowns.get(&key).is_some_and(|last| {
-                                now.signed_duration_since(*last)
-                                    < Duration::minutes(TRIGGER_COOLDOWN_MINUTES)
-                            });
-                            if !in_cooldown {
-                                store.cooldowns.insert(key, now);
-                                store.push_event(event.clone());
-                                fired_events.push(event);
-                            }
-                        } else {
-                            store.push_event(event);
-                        }
-                    }
-                    store.readings.insert(zone.id.to_string(), reading.clone());
+                let Some(incoming) = fresh_readings.get(zone.id) else {
+                    continue;
+                };
+
+                // Guard against overlapping polls overwriting newer telemetry with older readings.
+                if let Some(existing) = store.readings.get(zone.id)
+                    && existing.data_source != "offline-baseline"
+                    && existing.observed_at > incoming.observed_at
+                {
+                    continue;
                 }
+
+                let mut merged = incoming.clone();
+                if merged.us_aqi.is_none()
+                    && let Some(existing) = store.readings.get(zone.id)
+                    && existing.us_aqi.is_some()
+                    && existing.aqi_source != "offline-baseline"
+                {
+                    merged.us_aqi = existing.us_aqi;
+                    merged.pm2_5 = existing.pm2_5;
+                    merged.aqi_observed_at = existing.aqi_observed_at;
+                    merged.aqi_source = "stale-retained".to_string();
+                }
+
+                let evaluated = evaluate_zone_reading(zone, &merged, false);
+                for event in evaluated {
+                    if event.status == TriggerStatus::Triggered {
+                        let key = (event.trigger_type, event.zone_id.clone());
+                        let in_cooldown = store.cooldowns.get(&key).is_some_and(|last| {
+                            now.signed_duration_since(*last)
+                                < Duration::minutes(TRIGGER_COOLDOWN_MINUTES)
+                        });
+                        if !in_cooldown {
+                            store.cooldowns.insert(key, now);
+                            store.push_event(event.clone());
+                            fired_events.push(event);
+                        }
+                    } else {
+                        store.push_event(event);
+                    }
+                }
+                store.readings.insert(zone.id.to_string(), merged);
+                updated_count += 1;
             }
-            store.last_poll_at = Some(now);
-            store.oracle_source = "open-meteo-live".to_string();
-            store.push_audit(
-                "ORACLE_POLL",
-                actor_id,
-                None,
-                format!(
-                    "Ingested Open-Meteo telemetry for {updated_count} zones; {} triggered events",
-                    fired_events.len()
-                ),
-            );
+            if updated_count > 0 {
+                if store.last_poll_at.is_none_or(|prev| prev <= now) {
+                    store.last_poll_at = Some(now);
+                }
+                store.oracle_source = "open-meteo-live".to_string();
+            }
         }
+
+        let audit = AuditLogEntry::new(
+            "ORACLE_POLL",
+            actor_id,
+            None,
+            format!(
+                "Ingested Open-Meteo telemetry for {updated_count} zones; {} triggered events",
+                fired_events.len()
+            ),
+        );
+        self.ledger
+            .append_audit(&audit)
+            .map_err(|e| format!("failed to persist poll audit entry: {e}"))?;
 
         for event in &fired_events {
             let _ = self

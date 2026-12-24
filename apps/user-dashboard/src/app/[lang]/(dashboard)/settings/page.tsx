@@ -49,14 +49,17 @@ export default function SettingsPage() {
     "T-Nagar Hub", "Mylapore Circle", "Anna Nagar Central", "Marina Stretch", "ECR Drive"
   ].filter(z => !currentZones.includes(z));
 
-  const [mountNow] = useState(() => Date.now());
-  const lastZoneChange = user?.publicMetadata?.lastZoneChange as string;
-  const daysSinceLastChange = lastZoneChange ? Math.floor((mountNow - new Date(lastZoneChange).getTime()) / (1000 * 60 * 60 * 24)) : 31;
-  const canChange = daysSinceLastChange >= 30;
+  const lastZoneChange = user?.publicMetadata?.lastZoneChange as string | undefined;
 
   const handleZoneChange = () => {
-    if (!canChange) {
-      toast.error(`Protocol Locked: Only 1 change allowed every 30 days. (${30 - daysSinceLastChange} days remaining)`);
+    const now = Date.now();
+    const daysSinceLastChange = lastZoneChange
+      ? Math.floor((now - new Date(lastZoneChange).getTime()) / (1000 * 60 * 60 * 24))
+      : 31;
+    if (daysSinceLastChange < 30) {
+      toast.error(
+        `Protocol Locked: Only 1 change allowed every 30 days. (${30 - daysSinceLastChange} days remaining)`
+      );
       return;
     }
     // Initialize with first available swap

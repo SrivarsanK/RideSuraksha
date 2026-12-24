@@ -21,7 +21,10 @@ export function ForecastPanel() {
     );
   }
 
+  // Aggregate projected exposure across ALL zones returned by Rust (62 Chennai zones),
+  // while displaying the top 12 highest-exposure corridors in the panel list.
   const totalLiabilityLakhs = forecasts.reduce((sum, f) => sum + f.predictedPayoutLakhs, 0);
+  const topForecasts = forecasts.slice(0, 12);
   const isReinsuranceAlert = totalLiabilityLakhs > 50;
 
   return (
@@ -64,9 +67,9 @@ export function ForecastPanel() {
         <div className="col-span-4 text-right">Proj. Exposure</div>
       </div>
 
-      {/* Scrollable list */}
+      {/* Scrollable list (top 12 corridors; total exposure above sums all zones) */}
       <div className="flex-1 overflow-y-auto space-y-2 custom-scrollbar pr-2 relative z-10">
-        {forecasts.map((forecast) => {
+        {topForecasts.map((forecast) => {
           const isPaused = pausedZones.has(forecast.zone) || forecast.riskStatus === 'RED';
           
           let riskDot = 'bg-success';

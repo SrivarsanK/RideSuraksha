@@ -13,7 +13,9 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --shell /usr/sbin/nologin appuser
+    && useradd --create-home --shell /usr/sbin/nologin appuser \
+    && mkdir -p /data \
+    && chown appuser:appuser /data
 
 WORKDIR /app
 COPY --from=builder /app/target/release/ridesuraksha-oracle /usr/local/bin/ridesuraksha-oracle
@@ -21,8 +23,11 @@ COPY --from=builder /app/migrations /app/migrations
 
 USER appuser
 
+VOLUME ["/data"]
+
 ENV HOST=0.0.0.0
 ENV PORT=8080
+ENV STATE_DIR=/data
 ENV SANDBOX_MODE=true
 ENV RUST_LOG=ridesuraksha_oracle=info,tower_http=info
 

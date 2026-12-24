@@ -20,8 +20,10 @@ export interface LiveZoneTelemetry {
     rainfall_3h_mm: number;
     rainfall_24h_forecast_mm: number;
     peak_72h_apparent_temp_c: number;
-    us_aqi: number;
-    pm2_5: number;
+    us_aqi: number | null;
+    pm2_5: number | null;
+    aqi_source: string;
+    aqi_observed_at?: string | null;
     weather_code: number;
     data_source: string;
     observed_at: string;
@@ -30,6 +32,7 @@ export interface LiveZoneTelemetry {
 
 interface OpenMeteoCurrentWeather {
   current?: {
+    time?: string;
     temperature_2m?: number;
     apparent_temperature?: number;
     relative_humidity_2m?: number;
@@ -38,6 +41,7 @@ interface OpenMeteoCurrentWeather {
     weather_code?: number;
   };
   hourly?: {
+    time?: string[];
     precipitation?: Array<number | null>;
     apparent_temperature?: Array<number | null>;
   };
@@ -51,28 +55,79 @@ interface OpenMeteoCurrentAqi {
   };
 }
 
-function sumPositive(values: Array<number | null> | undefined, limit: number): number {
-  if (!values) return 0;
-  let total = 0;
-  for (let i = 0; i < Math.min(limit, values.length); i++) {
-    const val = values[i];
-    if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-      total += val;
-    }
-  }
-  return Math.round(total * 100) / 100;
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
 }
 
-function maxFinite(values: Array<number | null> | undefined, limit: number, fallback: number): number {
-  if (!values) return fallback;
-  let peak = fallback;
-  for (let i = 0; i < Math.min(limit, values.length); i++) {
-    const val = values[i];
-    if (typeof val === 'number' && Number.isFinite(val) && val > peak) {
-      peak = val;
+function parseOpenMeteoHourMs(raw?: string): number | null {
+  if (!raw) return null;
+  const match = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!match) return null;
+  const [, y, m, d, h] = match;
+  return Date.UTC(Number(y), Number(m) - 1, Number(d), Number(h), 0, 0);
+}
+
+function aggregateHourlyWindows(
+  weather: OpenMeteoCurrentWeather | undefined,
+  rainNow: number,
+  apparentNow: number
+): {
+  rainfall1h: number;
+  rainfall3h: number;
+  rainfall24h: number;
+  peak72hHeat: number;
+} {
+  const times = weather?.hourly?.time ?? [];
+  const precips = weather?.hourly?.precipitation ?? [];
+  const heats = weather?.hourly?.apparent_temperature ?? [];
+
+  if (times.length === 0) {
+    return {
+      rainfall1h: round2(rainNow),
+      rainfall3h: round2(rainNow),
+      rainfall24h: round2(rainNow),
+      peak72hHeat: round2(apparentNow),
+    };
+  }
+
+  const anchorMs =
+    parseOpenMeteoHourMs(weather?.current?.time) ??
+    parseOpenMeteoHourMs(times[Math.min(6, times.length - 1)]) ??
+    Date.now();
+  const hourMs = 3600 * 1000;
+  const start3h = anchorMs - 2 * hourMs;
+  const end24h = anchorMs + 24 * hourMs;
+  const end72h = anchorMs + 72 * hourMs;
+
+  let recent1h: number | null = null;
+  let sum3h = 0;
+  let sum24h = 0;
+  let maxHeat = apparentNow;
+
+  for (let i = 0; i < times.length; i++) {
+    const ts = parseOpenMeteoHourMs(times[i]);
+    if (ts === null) continue;
+
+    const p = precips[i];
+    if (typeof p === 'number' && Number.isFinite(p) && p >= 0) {
+      if (ts === anchorMs) recent1h = p;
+      if (ts >= start3h && ts <= anchorMs) sum3h += p;
+      if (ts >= anchorMs && ts < end24h) sum24h += p;
+    }
+
+    const h = heats[i];
+    if (ts >= anchorMs && ts < end72h && typeof h === 'number' && Number.isFinite(h) && h > maxHeat) {
+      maxHeat = h;
     }
   }
-  return Math.round(peak * 100) / 100;
+
+  const resolved1h = recent1h ?? rainNow;
+  return {
+    rainfall1h: round2(resolved1h),
+    rainfall3h: round2(Math.max(sum3h, resolved1h)),
+    rainfall24h: round2(sum24h),
+    peak72hHeat: round2(maxHeat),
+  };
 }
 
 /**
@@ -94,7 +149,7 @@ export async function fetchOpenMeteoDirectZones(): Promise<{
     const weatherUrl =
       `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lngs}` +
       `&current=temperature_2m,apparent_temperature,relative_humidity_2m,precipitation,rain,weather_code` +
-      `&hourly=precipitation,apparent_temperature&forecast_days=3&timezone=Asia%2FKolkata`;
+      `&hourly=precipitation,apparent_temperature&past_hours=6&forecast_hours=72&timezone=Asia%2FKolkata`;
     const aqiUrl =
       `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lats}&longitude=${lngs}` +
       `&current=us_aqi,european_aqi,pm2_5&timezone=Asia%2FKolkata`;
@@ -122,7 +177,13 @@ export async function fetchOpenMeteoDirectZones(): Promise<{
       const a = aqiList[idx];
       const temp = w?.current?.temperature_2m ?? 31.5;
       const apparent = w?.current?.apparent_temperature ?? temp + 3;
-      const rain1h = w?.current?.rain ?? w?.current?.precipitation ?? 0;
+      const rainNow = Math.max(0, w?.current?.rain ?? w?.current?.precipitation ?? 0);
+      const windows = aggregateHourlyWindows(w, rainNow, apparent);
+
+      const rawAqi = a?.current?.us_aqi ?? a?.current?.european_aqi;
+      const usAqi = typeof rawAqi === 'number' && Number.isFinite(rawAqi) && rawAqi >= 0 ? round2(rawAqi) : null;
+      const rawPm25 = a?.current?.pm2_5;
+      const pm25 = typeof rawPm25 === 'number' && Number.isFinite(rawPm25) && rawPm25 >= 0 ? round2(rawPm25) : null;
 
       results.push({
         id: zone.id,
@@ -137,15 +198,17 @@ export async function fetchOpenMeteoDirectZones(): Promise<{
         sandbox_reserve_lakhs: zone.sandboxReserveLakhs,
         sandbox_liability_lakhs: zone.sandboxLiabilityLakhs,
         weather: {
-          temperature_c: Math.round(temp * 100) / 100,
-          apparent_temp_c: Math.round(apparent * 100) / 100,
-          humidity_percent: Math.round((w?.current?.relative_humidity_2m ?? 72) * 100) / 100,
-          rainfall_1h_mm: Math.round(rain1h * 100) / 100,
-          rainfall_3h_mm: Math.max(rain1h, sumPositive(w?.hourly?.precipitation, 3)),
-          rainfall_24h_forecast_mm: Math.max(rain1h, sumPositive(w?.hourly?.precipitation, 24)),
-          peak_72h_apparent_temp_c: maxFinite(w?.hourly?.apparent_temperature, 72, apparent),
-          us_aqi: Math.round((a?.current?.us_aqi ?? a?.current?.european_aqi ?? 75) * 100) / 100,
-          pm2_5: Math.round((a?.current?.pm2_5 ?? 22) * 100) / 100,
+          temperature_c: round2(temp),
+          apparent_temp_c: round2(apparent),
+          humidity_percent: round2(w?.current?.relative_humidity_2m ?? 72),
+          rainfall_1h_mm: windows.rainfall1h,
+          rainfall_3h_mm: windows.rainfall3h,
+          rainfall_24h_forecast_mm: windows.rainfall24h,
+          peak_72h_apparent_temp_c: windows.peak72hHeat,
+          us_aqi: usAqi,
+          pm2_5: pm25,
+          aqi_source: usAqi !== null ? 'open-meteo-direct-fallback' : 'unavailable',
+          aqi_observed_at: usAqi !== null ? observedAt : null,
           weather_code: w?.current?.weather_code ?? 2,
           data_source: 'open-meteo-direct-fallback',
           observed_at: observedAt,

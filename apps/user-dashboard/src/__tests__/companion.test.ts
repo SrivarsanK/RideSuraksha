@@ -4,6 +4,10 @@ import {
   createAnonymizedWorkerToken,
   estimateSandboxPremium,
 } from '@/data/chennaiZones';
+import {
+  mapTriggerEventsToClaims,
+  selectEligibleLatestTrigger,
+} from '@/lib/api/dashboard';
 import enDict from '@/app/[lang]/dictionaries/en.json';
 import taDict from '@/app/[lang]/dictionaries/ta.json';
 
@@ -26,10 +30,66 @@ describe('Bilingual EN/TA companion integrity', () => {
     expect(enKeys.some((k) => k.toLowerCase().includes('pancard'))).toBe(false);
   });
 
-  it('tracks all 62 Chennai zones and computes deterministic capped sandbox estimates', () => {
+  it('tracks all 62 Chennai zones and matches Rust actuarial pricing parity', () => {
     expect(CHENNAI_ZONES).toHaveLength(62);
     expect(estimateSandboxPremium(['CH-GRN-01'], 1)).toBe(5);
     expect(estimateSandboxPremium(['CH-RED-01', 'CH-RED-02', 'CH-ORG-01'], 3)).toBe(50);
+    // Exact Rust parity check: CH-RED-01 (15) + CH-ORG-01 (10) = 25, 2d (1.25x), rain7d=10 (1.01x) -> 31.56
+    expect(
+      estimateSandboxPremium(['CH-RED-01', 'CH-ORG-01'], 2, {
+        rainfall7dMm: 10,
+        aqiLevel: 90,
+        cycloneInForecast: false,
+        isMonsoonSeason: false,
+      })
+    ).toBe(31.56);
+  });
+
+  it('preserves FLOOD and CIVIL trigger types and excludes already-claimed triggers from latestTrigger', () => {
+    const remoteEvents = [
+      {
+        id: 'TRG-FLOOD-1',
+        triggerType: 'FLOOD' as const,
+        zoneId: 'CH-RED-01',
+        timestamp: '2026-12-25T10:00:00Z',
+        dataSource: 'open-meteo-live',
+        thresholdValue: 65,
+        actualValue: 80,
+        status: 'ACTIVE' as const,
+        metadata: { payoutAmount: 800, zoneName: 'Sholinganallur' },
+      },
+      {
+        id: 'TRG-CIVIL-2',
+        triggerType: 'CIVIL_DISRUPTION' as const,
+        zoneId: 'CH-ORG-01',
+        timestamp: '2026-12-25T10:05:00Z',
+        dataSource: 'irdai-sandbox-simulation',
+        thresholdValue: 1,
+        actualValue: 1.5,
+        status: 'ACTIVE' as const,
+        metadata: { payoutAmount: 700, zoneName: 'Velachery' },
+      },
+    ];
+
+    const mapped = mapTriggerEventsToClaims(remoteEvents);
+    expect(mapped[0].type).toBe('FLOOD');
+    expect(mapped[1].type).toBe('CIVIL');
+
+    // Once TRG-FLOOD-1 is claimed locally, latestTrigger advances to TRG-CIVIL-2
+    const nextTrigger = selectEligibleLatestTrigger(remoteEvents, [
+      {
+        id: 'SBX-1',
+        sourceTriggerId: 'TRG-FLOOD-1',
+        title: 'Sandbox Claim',
+        type: 'FLOOD',
+        zone: 'CH-RED-01',
+        timestamp: '2026-12-25T10:10:00Z',
+        amount: 800,
+        fraudOutcome: 'APPROVED',
+      },
+    ]);
+    expect(nextTrigger?.id).toBe('TRG-CIVIL-2');
+    expect(nextTrigger?.status).toBe('PENDING_APP');
   });
 
   it('creates deterministic anonymized worker tokens without leaking raw identifiers', () => {

@@ -65,6 +65,8 @@ function EnrollmentWizard() {
     policy: null as SandboxPolicySelection | null,
     sandboxPayoutHandle: "",
   });
+  const [completionError, setCompletionError] = useState<string | null>(null);
+  const [completing, setCompleting] = useState(false);
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 20);
@@ -148,7 +150,7 @@ function EnrollmentWizard() {
         {step < 7 && (
           <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} className="w-full text-center mb-12">
             <h4 className="text-secondary font-black text-[10px] tracking-[0.3em] uppercase mb-4 opacity-80">
-              Zero-PII Sandbox Enrollment · No Aadhaar / PAN Collected
+              <Translate text="onboarding.noGovtIdHeader" />
             </h4>
             <h1 className="text-4xl md:text-5xl font-display font-black text-white tracking-tighter mb-8 leading-tight uppercase">
               <Translate text="onboarding.getProtected" /> <span className="text-white/20 px-2">/</span>
@@ -258,19 +260,23 @@ function EnrollmentWizard() {
                 </div>
 
                 <h2 className="text-4xl font-display uppercase font-black text-white mb-4 tracking-tight">
-                  Sandbox Profile Ready
+                  <Translate text="onboarding.profileReadyTitle" />
                 </h2>
                 <p className="text-sm text-muted-foreground max-w-md mx-auto mb-8 leading-relaxed">
-                  Zero-PII tokenized profile created for Chennai live weather and AQI alerts. No retail insurance fees charged.
+                  <Translate text="onboarding.profileReadyDesc" />
                 </p>
 
                 <div className="glass-subtle border border-white/5 rounded-[24px] p-6 w-full max-w-md mb-10 text-left space-y-3 text-xs">
                   <div className="flex items-center justify-between border-b border-white/5 pb-3">
-                    <span className="uppercase text-white/40 font-black">Worker Token</span>
+                    <span className="uppercase text-white/40 font-black">
+                      <Translate text="onboarding.summaryWorkerToken" />
+                    </span>
                     <span className="font-mono text-secondary font-bold">{formData.workerToken}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="uppercase text-white/40 font-black">Partner</span>
+                    <span className="uppercase text-white/40 font-black">
+                      <Translate text="onboarding.summaryPartner" />
+                    </span>
                     <div className="flex items-center gap-2">
                       {PARTNER_LOGOS[formData.partner] && (
                         <img src={PARTNER_LOGOS[formData.partner]} alt={formData.partner} className="w-5 h-5 object-contain" />
@@ -279,32 +285,58 @@ function EnrollmentWizard() {
                     </div>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="uppercase text-white/40 font-black">Monitored Zones</span>
+                    <span className="uppercase text-white/40 font-black">
+                      <Translate text="onboarding.summaryZones" />
+                    </span>
                     <span className="text-white font-bold">{formData.zones.join(", ")}</span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="uppercase text-white/40 font-black">Sandbox Estimate</span>
-                    <span className="text-primary font-black">₹{formData.policy?.premium || 25} (Simulated)</span>
+                    <span className="uppercase text-white/40 font-black">
+                      <Translate text="onboarding.summaryEstimate" />
+                    </span>
+                    <span className="text-primary font-black">
+                      ₹{formData.policy?.premium || 25} <Translate text="onboarding.summarySimulatedSuffix" />
+                    </span>
                   </div>
                   <div className="flex items-center justify-between">
-                    <span className="uppercase text-white/40 font-black">Sandbox UPI</span>
+                    <span className="uppercase text-white/40 font-black">
+                      <Translate text="onboarding.summaryUpi" />
+                    </span>
                     <span className="text-white font-bold">{formData.sandboxPayoutHandle}</span>
                   </div>
                 </div>
 
+                {completionError && (
+                  <p role="alert" className="w-full max-w-md mb-4 rounded-2xl bg-rose-500/15 border border-rose-500/30 p-3 text-xs font-bold text-rose-300">
+                    {completionError}
+                  </p>
+                )}
+
                 <Button
+                  disabled={completing}
                   onClick={async () => {
-                    await completeOnboarding({
+                    setCompleting(true);
+                    setCompletionError(null);
+                    const res = await completeOnboarding({
                       zones: formData.zones,
                       partner: formData.partner,
                       workerToken: formData.workerToken,
                     });
-                    localStorage.setItem("RideSuraksha_upi", formData.sandboxPayoutHandle);
+                    if (res?.error) {
+                      setCompletionError(res.error);
+                      setCompleting(false);
+                      return;
+                    }
+                    try {
+                      localStorage.setItem("RideSuraksha_upi", formData.sandboxPayoutHandle);
+                    } catch {
+                      // non-fatal if storage unavailable
+                    }
                     window.location.href = `/${language}/dashboard`;
                   }}
                   className="w-full max-w-md h-14 bg-primary hover:bg-primary/90 text-white font-black uppercase tracking-widest text-sm rounded-full flex items-center justify-center gap-3 border-none"
                 >
-                  <Translate text="Go to Dashboard" /> <ArrowRight className="w-5 h-5" />
+                  <Translate text="onboarding.goToDashboard" /> <ArrowRight className="w-5 h-5" />
                 </Button>
               </motion.div>
             )}
@@ -314,7 +346,7 @@ function EnrollmentWizard() {
 
       <footer className="py-10 bg-transparent text-center border-t border-white/5">
         <p className="text-white/30 text-[10px] font-black tracking-[0.2em] uppercase">
-          RideSuraksha Parametric Sandbox Companion · Zero Aadhaar / PAN Stored
+          <Translate text="onboarding.footerNotice" />
         </p>
       </footer>
     </div>

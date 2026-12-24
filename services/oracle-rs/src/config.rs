@@ -1,4 +1,5 @@
 use std::env;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub struct AppConfig {
@@ -15,6 +16,8 @@ pub struct AppConfig {
     pub rate_limit_read_rpm: u32,
     pub rate_limit_write_rpm: u32,
     pub trust_proxy: bool,
+    pub trusted_proxy_hops: usize,
+    pub state_dir: Option<PathBuf>,
     pub sandbox_mode: bool,
 }
 
@@ -63,6 +66,12 @@ impl AppConfig {
         let rate_limit_read_rpm = parse_u32_env("RATE_LIMIT_READ_RPM", 120)?.max(1);
         let rate_limit_write_rpm = parse_u32_env("RATE_LIMIT_WRITE_RPM", 30)?.max(1);
         let trust_proxy = parse_bool_env("TRUST_PROXY", false);
+        let trusted_proxy_hops = parse_usize_env("TRUSTED_PROXY_HOPS", 1)?.max(1);
+        let state_dir = match non_empty_env("STATE_DIR") {
+            Some(raw) if raw.eq_ignore_ascii_case("memory") => None,
+            Some(raw) => Some(PathBuf::from(raw)),
+            None => Some(PathBuf::from("./data")),
+        };
         let sandbox_mode = parse_bool_env("SANDBOX_MODE", true);
 
         Ok(Self {
@@ -79,6 +88,8 @@ impl AppConfig {
             rate_limit_read_rpm,
             rate_limit_write_rpm,
             trust_proxy,
+            trusted_proxy_hops,
+            state_dir,
             sandbox_mode,
         })
     }
@@ -98,6 +109,8 @@ impl AppConfig {
             rate_limit_read_rpm: 120,
             rate_limit_write_rpm: 30,
             trust_proxy: false,
+            trusted_proxy_hops: 1,
+            state_dir: None,
             sandbox_mode: true,
         }
     }
@@ -125,6 +138,16 @@ fn parse_u32_env(name: &str, default: u32) -> Result<u32, String> {
         Ok(raw) if !raw.trim().is_empty() => raw
             .trim()
             .parse::<u32>()
+            .map_err(|_| format!("invalid {name} value: {raw}")),
+        _ => Ok(default),
+    }
+}
+
+fn parse_usize_env(name: &str, default: usize) -> Result<usize, String> {
+    match env::var(name) {
+        Ok(raw) if !raw.trim().is_empty() => raw
+            .trim()
+            .parse::<usize>()
             .map_err(|_| format!("invalid {name} value: {raw}")),
         _ => Ok(default),
     }

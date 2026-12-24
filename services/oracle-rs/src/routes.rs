@@ -27,6 +27,7 @@ use crate::pricing::{
     build_global_reserve_health, calculate_pricing_quote,
 };
 use crate::state::{AppState, SandboxPayoutRecord, StreamMessage};
+use crate::storage::PersistedOp;
 use crate::triggers::{TriggerStatus, TriggerType, ZoneWeatherReading, build_simulated_event};
 use crate::zones::{CHENNAI_ZONES, RiskTier, find_zone};
 
@@ -116,6 +117,7 @@ struct HealthResponse {
     last_poll_at: Option<DateTime<Utc>>,
     sandbox_mode: bool,
     auth_configured: bool,
+    persistent_ledger: bool,
     disclaimer: &'static str,
 }
 
@@ -131,6 +133,7 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
         last_poll_at: store.last_poll_at,
         sandbox_mode: state.config.sandbox_mode,
         auth_configured: state.verifier.is_configured(),
+        persistent_ledger: state.ledger.is_persistent(),
         disclaimer: "B2B Parametric Risk-Map & IRDAI Regulatory Sandbox Simulator. Not an IRDAI-licensed retail insurer.",
     })
 }
@@ -345,61 +348,92 @@ async fn list_triggers_handler(
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let store = state.store.read().await;
 
-    let max_rain = store
-        .readings
-        .values()
-        .map(|r| r.rainfall_3h_mm)
-        .fold(0.0_f64, f64::max);
-    let max_heat = store
-        .readings
-        .values()
-        .map(|r| r.apparent_temp_c)
-        .fold(0.0_f64, f64::max);
-    let max_aqi = store
-        .readings
-        .values()
-        .map(|r| r.us_aqi)
-        .fold(0.0_f64, f64::max);
-    let max_flood = store
-        .readings
-        .values()
-        .map(|r| r.rainfall_24h_forecast_mm)
-        .fold(0.0_f64, f64::max);
-
     let gauge_specs = [
-        ("TRIGGER_RAINFALL", TriggerType::Rainfall, max_rain),
-        ("TRIGGER_HEAT", TriggerType::HeatIndex, max_heat),
-        ("TRIGGER_AQI", TriggerType::Aqi, max_aqi),
-        ("TRIGGER_FLOOD", TriggerType::Flood, max_flood),
+        ("TRIGGER_RAINFALL", TriggerType::Rainfall),
+        ("TRIGGER_HEAT", TriggerType::HeatIndex),
+        ("TRIGGER_AQI", TriggerType::Aqi),
+        ("TRIGGER_FLOOD", TriggerType::Flood),
     ];
 
+    // Derive exposure strictly from each zone's CURRENT reading, counting each breached zone
+    // once and excluding WATCH events, historical events, and sandbox simulations.
     let summary_gauges = gauge_specs
         .into_iter()
-        .map(|(id, ttype, peak)| {
-            let (status, progress_percent, payout) = crate::triggers::evaluate_metric(ttype, peak);
-            let affected: u32 = if status == TriggerStatus::Normal {
-                0
+        .map(|(id, ttype)| {
+            let mut peak: Option<f64> = None;
+            let mut affected_workers: u32 = 0;
+            let mut any_live_aqi = false;
+            let mut any_stale_aqi = false;
+
+            for zone in &CHENNAI_ZONES {
+                let Some(reading) = store.readings.get(zone.id) else {
+                    continue;
+                };
+                let value_opt = match ttype {
+                    TriggerType::Rainfall => Some(reading.rainfall_3h_mm),
+                    TriggerType::HeatIndex => Some(reading.apparent_temp_c),
+                    TriggerType::Aqi => reading.us_aqi,
+                    TriggerType::Flood => Some(reading.rainfall_24h_forecast_mm),
+                    TriggerType::CivilDisruption => None,
+                };
+                let Some(value) = value_opt else {
+                    continue;
+                };
+
+                if ttype == TriggerType::Aqi {
+                    match reading.aqi_source.as_str() {
+                        "open-meteo-live" => any_live_aqi = true,
+                        "stale-retained" => any_stale_aqi = true,
+                        _ => {}
+                    }
+                }
+
+                peak = Some(peak.map_or(value, |p| p.max(value)));
+                let (zone_status, _, _) = crate::triggers::evaluate_metric(ttype, value);
+                if zone_status == TriggerStatus::Triggered {
+                    affected_workers =
+                        affected_workers.saturating_add(zone.sandbox_active_policies);
+                }
+            }
+
+            let data_source = if ttype == TriggerType::Aqi {
+                if peak.is_none() {
+                    "unavailable".to_string()
+                } else if any_live_aqi {
+                    "open-meteo-live".to_string()
+                } else if any_stale_aqi {
+                    "stale-retained".to_string()
+                } else {
+                    store.oracle_source.clone()
+                }
             } else {
-                store
-                    .events
-                    .iter()
-                    .filter(|e| e.trigger_type == ttype && e.status != TriggerStatus::Normal)
-                    .map(|e| e.affected_workers)
-                    .sum::<u32>()
-                    .max(620)
+                store.oracle_source.clone()
             };
-            let est_lakhs = ((affected as f64 * payout as f64) / 100_000.0 * 100.0).round() / 100.0;
+
+            let (status, progress_percent, current_value) = match peak {
+                Some(peak_val) => {
+                    let (st, pct, _) = crate::triggers::evaluate_metric(ttype, peak_val);
+                    (st, pct, format!("{peak_val:.1} {}", ttype.unit()))
+                }
+                None => (TriggerStatus::Normal, 0.0, "Unavailable".to_string()),
+            };
+
+            let est_lakhs =
+                ((affected_workers as f64 * ttype.base_payout_inr() as f64) / 100_000.0 * 100.0)
+                    .round()
+                    / 100.0;
+
             TriggerGaugeDto {
                 id: id.to_string(),
                 name: ttype.display_name().to_string(),
                 threshold_label: ttype.threshold_label().to_string(),
-                current_value: format!("{peak:.1} {}", ttype.unit()),
+                current_value,
                 progress_percent,
                 status,
                 cities: vec!["Chennai"],
-                affected_workers: affected,
+                affected_workers,
                 estimated_payout_lakhs: est_lakhs,
-                data_source: store.oracle_source.clone(),
+                data_source,
             }
         })
         .collect();
@@ -527,7 +561,6 @@ async fn sse_stream_handler(
                 StreamMessage::OraclePoll { .. } => "oracle:poll",
                 StreamMessage::TriggerFired(_) => "trigger:fired",
                 StreamMessage::ZoneStatusChanged { .. } => "zone:status",
-                StreamMessage::FraudResolved { .. } => "fraud:resolved",
             };
             serde_json::to_string(&msg)
                 .ok()
@@ -536,7 +569,13 @@ async fn sse_stream_handler(
         Err(_) => None,
     });
 
-    Ok(Sse::new(initial.chain(live)).keep_alive(
+    let mut shutdown_rx = state.subscribe_shutdown();
+    let cancel_on_shutdown = async move {
+        let _ = shutdown_rx.wait_for(|&stopped| stopped).await;
+    };
+    let cancellable = futures_util::StreamExt::take_until(initial.chain(live), cancel_on_shutdown);
+
+    Ok(Sse::new(cancellable).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(20))
             .text("heartbeat"),
@@ -581,9 +620,7 @@ async fn simulate_trigger_handler(
 
     {
         let mut store = state.store.write().await;
-        store.simulated_payout_lakhs += event.estimated_payout_lakhs;
-        store.push_event(event.clone());
-        store.push_audit(
+        state.record_audit(
             "SANDBOX_SIMULATION_TRIGGER",
             &principal.user_id,
             Some(zone.id.to_string()),
@@ -595,7 +632,9 @@ async fn simulate_trigger_handler(
                 event.status,
                 event.estimated_payout_lakhs
             ),
-        );
+        )?;
+        store.simulated_payout_lakhs += event.estimated_payout_lakhs;
+        store.push_event(event.clone());
     }
 
     let _ = state
@@ -685,23 +724,31 @@ async fn toggle_zone_state(
 
     {
         let mut store = state.store.write().await;
+        state
+            .ledger
+            .append_op(&PersistedOp::ZonePause {
+                zone_id: zone.id.to_string(),
+                paused: pause,
+            })
+            .map_err(|e| {
+                ApiError::ServiceUnavailable(format!("failed to persist zone pause: {e}"))
+            })?;
+        state.record_audit(
+            if pause { "ZONE_PAUSED" } else { "ZONE_RESUMED" },
+            &principal.user_id,
+            Some(zone.id.to_string()),
+            format!("Circuit breaker set to paused={pause} for {}", zone.name),
+        )?;
         if pause {
             store.paused_zones.insert(zone.id.to_string());
         } else {
             store.paused_zones.remove(zone.id);
         }
-        store.push_audit(
-            if pause { "ZONE_PAUSED" } else { "ZONE_RESUMED" },
-            &principal.user_id,
-            Some(zone.id.to_string()),
-            format!("Circuit breaker set to paused={pause} for {}", zone.name),
-        );
     }
 
     let _ = state.stream_tx.send(StreamMessage::ZoneStatusChanged {
         zone_id: zone.id.to_string(),
         issuances_paused: pause,
-        actor_id: principal.user_id.clone(),
         timestamp: Utc::now(),
     });
 
@@ -763,26 +810,28 @@ async fn resolve_fraud_handler(
 
     {
         let mut store = state.store.write().await;
-        let item = store
+        let idx = store
             .fraud_queue
-            .iter_mut()
-            .find(|c| c.id == id)
+            .iter()
+            .position(|c| c.id == id)
             .ok_or_else(|| ApiError::NotFound(format!("fraud claim not found: {id}")))?;
-        item.status = normalized.clone();
-        store.push_audit(
+        state
+            .ledger
+            .append_op(&PersistedOp::FraudResolution {
+                claim_id: id.clone(),
+                status: normalized.clone(),
+            })
+            .map_err(|e| {
+                ApiError::ServiceUnavailable(format!("failed to persist fraud decision: {e}"))
+            })?;
+        state.record_audit(
             "FRAUD_DECISION",
             &principal.user_id,
             None,
             format!("Resolved {id} as {normalized}"),
-        );
+        )?;
+        store.fraud_queue[idx].status = normalized.clone();
     }
-
-    let _ = state.stream_tx.send(StreamMessage::FraudResolved {
-        claim_id: id.clone(),
-        decision: normalized.clone(),
-        actor_id: principal.user_id.clone(),
-        timestamp: Utc::now(),
-    });
 
     Ok(Json(FraudResolveResponse {
         claim_id: id,
@@ -847,7 +896,11 @@ async fn create_sandbox_payout_handler(
 
     let mut store = state.store.write().await;
     if let Some(existing) = store.sandbox_payouts.get(key) {
-        if existing.worker_token != worker_token || existing.amount_inr != payload.amount_inr {
+        if existing.worker_token != worker_token
+            || existing.zone_id != zone.id
+            || existing.trigger_type != payload.trigger_type
+            || existing.amount_inr != payload.amount_inr
+        {
             return Err(ApiError::Conflict(
                 "idempotency_key already bound to a different payout payload".to_string(),
             ));
@@ -872,15 +925,18 @@ async fn create_sandbox_payout_handler(
         sandbox_only: true,
         created_at: Utc::now(),
     };
-    store
-        .sandbox_payouts
-        .insert(key.to_string(), record.clone());
-    store.push_audit(
+    state.ledger.append_payout(&record).map_err(|e| {
+        ApiError::ServiceUnavailable(format!("failed to persist sandbox payout: {e}"))
+    })?;
+    state.record_audit(
         "SANDBOX_PAYOUT_CREATED",
         &principal.user_id,
         Some(zone.id.to_string()),
         format!("Simulated payout {} for ₹{}", record.id, record.amount_inr),
-    );
+    )?;
+    store
+        .sandbox_payouts
+        .insert(key.to_string(), record.clone());
 
     Ok((
         StatusCode::CREATED,
@@ -891,16 +947,28 @@ async fn create_sandbox_payout_handler(
     ))
 }
 
+#[derive(Deserialize)]
+struct AuditQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
 async fn list_audit_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     ext: Extensions,
+    Query(query): Query<AuditQuery>,
 ) -> Result<Json<Vec<crate::state::AuditLogEntry>>, ApiError> {
     state
         .read_limiter
         .check(&headers, peer_from_ext(&ext))
         .await?;
     let _principal = state.verifier.verify_insurer_headers(&headers).await?;
-    let store = state.store.read().await;
-    Ok(Json(store.audit_log.iter().take(100).cloned().collect()))
+    let limit = query.limit.unwrap_or(100).clamp(1, 1000);
+    let offset = query.offset.unwrap_or(0);
+    let entries = state
+        .ledger
+        .read_audit_entries(limit, offset)
+        .map_err(|e| ApiError::ServiceUnavailable(format!("failed to read audit log: {e}")))?;
+    Ok(Json(entries))
 }
