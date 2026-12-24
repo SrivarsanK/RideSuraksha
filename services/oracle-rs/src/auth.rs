@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -57,8 +57,10 @@ struct ClerkClaims {
     #[serde(default)]
     role: Option<String>,
     #[serde(default)]
+    org_id: Option<String>,
+    #[serde(default)]
     org_role: Option<String>,
-    /// Clerk session token v2 organization object (`o.rol`).
+    /// Clerk session token v2 organization object (`o.id`, `o.rol`).
     #[serde(default)]
     o: Option<Value>,
     #[serde(default)]
@@ -78,6 +80,7 @@ pub struct ClerkJwtVerifier {
     jwks_url: Option<String>,
     issuer: Option<String>,
     audience: Option<String>,
+    allowed_org_ids: Arc<HashSet<String>>,
     http: Client,
     cache: Arc<RwLock<Option<CachedJwks>>>,
     refresh_lock: Arc<Mutex<()>>,
@@ -92,6 +95,7 @@ impl ClerkJwtVerifier {
         jwks_url: Option<String>,
         issuer: Option<String>,
         audience: Option<String>,
+        allowed_org_ids: Vec<String>,
     ) -> Result<Self, String> {
         let http = Client::builder()
             .timeout(Duration::from_secs(6))
@@ -103,6 +107,7 @@ impl ClerkJwtVerifier {
             jwks_url,
             issuer,
             audience,
+            allowed_org_ids: Arc::new(allowed_org_ids.into_iter().collect()),
             http,
             cache: Arc::new(RwLock::new(None)),
             refresh_lock: Arc::new(Mutex::new(())),
@@ -114,12 +119,14 @@ impl ClerkJwtVerifier {
         doc: &JwksDocument,
         issuer: Option<String>,
         audience: Option<String>,
+        allowed_org_ids: Vec<String>,
     ) -> Result<Self, String> {
         let parsed = build_decoding_keys(doc)?;
         Ok(Self {
             jwks_url: None,
             issuer,
             audience,
+            allowed_org_ids: Arc::new(allowed_org_ids.into_iter().collect()),
             http: Client::new(),
             cache: Arc::new(RwLock::new(None)),
             refresh_lock: Arc::new(Mutex::new(())),
@@ -215,7 +222,7 @@ impl ClerkJwtVerifier {
             .map_err(|e| ApiError::Unauthorized(format!("JWT verification failed: {e}")))?;
 
         let claims = token_data.claims;
-        let role = extract_role(&claims);
+        let role = extract_role(&claims, &self.allowed_org_ids);
 
         Ok(AuthenticatedPrincipal {
             user_id: claims.sub,
@@ -332,15 +339,29 @@ fn build_decoding_keys(doc: &JwksDocument) -> Result<HashMap<String, DecodingKey
     Ok(keys)
 }
 
-fn extract_role(claims: &ClerkClaims) -> UserRole {
+fn extract_role(claims: &ClerkClaims, allowed_org_ids: &HashSet<String>) -> UserRole {
+    // Organization-scoped role claims (`org_role`, Clerk v2 `o.rol`) are trusted ONLY when
+    // the token's organization identifier belongs to `CLERK_ALLOWED_ORG_IDS`.
+    let v2_org_role = claims.o.as_ref().and_then(|org_obj| {
+        let org_id = org_obj.get("id").and_then(Value::as_str)?;
+        if allowed_org_ids.contains(org_id) {
+            org_obj.get("rol").and_then(Value::as_str)
+        } else {
+            None
+        }
+    });
+    let v1_org_role = claims.org_id.as_deref().and_then(|org_id| {
+        if allowed_org_ids.contains(org_id) {
+            claims.org_role.as_deref()
+        } else {
+            None
+        }
+    });
+
     let candidates = [
         claims.role.as_deref(),
-        claims.org_role.as_deref(),
-        claims
-            .o
-            .as_ref()
-            .and_then(|v| v.get("rol"))
-            .and_then(Value::as_str),
+        v1_org_role,
+        v2_org_role,
         claims
             .public_metadata
             .as_ref()

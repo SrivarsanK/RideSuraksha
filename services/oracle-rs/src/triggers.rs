@@ -175,10 +175,17 @@ pub fn evaluate_zone_reading(
     reading: &ZoneWeatherReading,
     is_simulated: bool,
 ) -> Vec<ParametricTriggerEvent> {
+    // Require fresh AQI before generating new AQI triggers; stale-retained AQI is kept for display only.
+    let fresh_aqi = if reading.aqi_source == "stale-retained" {
+        None
+    } else {
+        reading.us_aqi
+    };
+
     let metrics = [
         (TriggerType::Rainfall, Some(reading.rainfall_3h_mm)),
         (TriggerType::HeatIndex, Some(reading.apparent_temp_c)),
-        (TriggerType::Aqi, reading.us_aqi),
+        (TriggerType::Aqi, fresh_aqi),
         (TriggerType::Flood, Some(reading.rainfall_24h_forecast_mm)),
     ];
 
@@ -348,5 +355,29 @@ mod tests {
                 .iter()
                 .any(|e| e.trigger_type == TriggerType::Flood && e.payout_per_worker_inr == 800)
         );
+    }
+
+    #[test]
+    fn stale_retained_aqi_does_not_fire_new_triggers() {
+        let zone = find_zone("CH-RED-01").expect("zone exists");
+        let reading = ZoneWeatherReading {
+            temperature_c: 30.0,
+            apparent_temp_c: 33.0,
+            humidity_percent: 65.0,
+            rainfall_1h_mm: 0.0,
+            rainfall_3h_mm: 0.0,
+            rainfall_24h_forecast_mm: 0.0,
+            peak_72h_apparent_temp_c: 34.0,
+            us_aqi: Some(360.0),
+            pm2_5: Some(210.0),
+            aqi_source: "stale-retained".to_string(),
+            aqi_observed_at: Some(Utc::now()),
+            weather_code: 1,
+            data_source: "open-meteo-live".to_string(),
+            observed_at: Utc::now(),
+        };
+
+        let events = evaluate_zone_reading(zone, &reading, false);
+        assert!(events.is_empty());
     }
 }

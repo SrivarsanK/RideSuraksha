@@ -191,7 +191,7 @@ impl AppState {
         detail: impl Into<String>,
     ) -> Result<AuditLogEntry, ApiError> {
         let entry = AuditLogEntry::new(action, actor_id, zone_id, detail);
-        self.ledger.append_audit(&entry).map_err(|e| {
+        self.ledger.commit_audit(entry.clone()).map_err(|e| {
             ApiError::ServiceUnavailable(format!("failed to persist audit log: {e}"))
         })?;
         Ok(entry)
@@ -200,11 +200,18 @@ impl AppState {
     pub async fn run_live_poll(&self, actor_id: &str) -> Result<(usize, usize), String> {
         let fresh_readings = self.open_meteo.fetch_all_chennai_zones().await?;
         let now = Utc::now();
-        let mut fired_events = Vec::new();
-        let mut updated_count = 0_usize;
 
-        {
+        let (updated_count, fired_events) = {
             let mut store = self.store.write().await;
+
+            // Stage all telemetry, event, and cooldown updates BEFORE committing the audit record
+            // so a persistence failure never mutates cooldowns or suppresses SSE trigger alerts.
+            let mut staged_readings: Vec<(String, ZoneWeatherReading)> =
+                Vec::with_capacity(fresh_readings.len());
+            let mut staged_events: Vec<ParametricTriggerEvent> = Vec::new();
+            let mut staged_fired: Vec<ParametricTriggerEvent> = Vec::new();
+            let mut staged_cooldowns: Vec<(TriggerType, String)> = Vec::new();
+
             for zone in &CHENNAI_ZONES {
                 let Some(incoming) = fresh_readings.get(zone.id) else {
                     continue;
@@ -239,16 +246,39 @@ impl AppState {
                                 < Duration::minutes(TRIGGER_COOLDOWN_MINUTES)
                         });
                         if !in_cooldown {
-                            store.cooldowns.insert(key, now);
-                            store.push_event(event.clone());
-                            fired_events.push(event);
+                            staged_cooldowns.push(key);
+                            staged_events.push(event.clone());
+                            staged_fired.push(event);
                         }
                     } else {
-                        store.push_event(event);
+                        staged_events.push(event);
                     }
                 }
-                store.readings.insert(zone.id.to_string(), merged);
-                updated_count += 1;
+                staged_readings.push((zone.id.to_string(), merged));
+            }
+
+            let updated_count = staged_readings.len();
+            let audit = AuditLogEntry::new(
+                "ORACLE_POLL",
+                actor_id,
+                None,
+                format!(
+                    "Ingested Open-Meteo telemetry for {updated_count} zones; {} triggered events",
+                    staged_fired.len()
+                ),
+            );
+            self.ledger
+                .commit_audit(audit)
+                .map_err(|e| format!("failed to persist poll audit entry: {e}"))?;
+
+            for (zone_id, reading) in staged_readings {
+                store.readings.insert(zone_id, reading);
+            }
+            for key in staged_cooldowns {
+                store.cooldowns.insert(key, now);
+            }
+            for event in staged_events {
+                store.push_event(event);
             }
             if updated_count > 0 {
                 if store.last_poll_at.is_none_or(|prev| prev <= now) {
@@ -256,20 +286,9 @@ impl AppState {
                 }
                 store.oracle_source = "open-meteo-live".to_string();
             }
-        }
 
-        let audit = AuditLogEntry::new(
-            "ORACLE_POLL",
-            actor_id,
-            None,
-            format!(
-                "Ingested Open-Meteo telemetry for {updated_count} zones; {} triggered events",
-                fired_events.len()
-            ),
-        );
-        self.ledger
-            .append_audit(&audit)
-            .map_err(|e| format!("failed to persist poll audit entry: {e}"))?;
+            (updated_count, staged_fired)
+        };
 
         for event in &fired_events {
             let _ = self

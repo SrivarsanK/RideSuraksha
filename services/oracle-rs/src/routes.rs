@@ -26,8 +26,7 @@ use crate::pricing::{
     PricingQuoteRequest, build_30d_loss_ratio_series, build_72hr_forecast,
     build_global_reserve_health, calculate_pricing_quote,
 };
-use crate::state::{AppState, SandboxPayoutRecord, StreamMessage};
-use crate::storage::PersistedOp;
+use crate::state::{AppState, AuditLogEntry, SandboxPayoutRecord, StreamMessage};
 use crate::triggers::{TriggerStatus, TriggerType, ZoneWeatherReading, build_simulated_event};
 use crate::zones::{CHENNAI_ZONES, RiskTier, find_zone};
 
@@ -724,21 +723,18 @@ async fn toggle_zone_state(
 
     {
         let mut store = state.store.write().await;
-        state
-            .ledger
-            .append_op(&PersistedOp::ZonePause {
-                zone_id: zone.id.to_string(),
-                paused: pause,
-            })
-            .map_err(|e| {
-                ApiError::ServiceUnavailable(format!("failed to persist zone pause: {e}"))
-            })?;
-        state.record_audit(
+        let audit = AuditLogEntry::new(
             if pause { "ZONE_PAUSED" } else { "ZONE_RESUMED" },
             &principal.user_id,
             Some(zone.id.to_string()),
             format!("Circuit breaker set to paused={pause} for {}", zone.name),
-        )?;
+        );
+        state
+            .ledger
+            .commit_zone_pause(zone.id.to_string(), pause, audit)
+            .map_err(|e| {
+                ApiError::ServiceUnavailable(format!("failed to commit zone pause: {e}"))
+            })?;
         if pause {
             store.paused_zones.insert(zone.id.to_string());
         } else {
@@ -815,21 +811,18 @@ async fn resolve_fraud_handler(
             .iter()
             .position(|c| c.id == id)
             .ok_or_else(|| ApiError::NotFound(format!("fraud claim not found: {id}")))?;
-        state
-            .ledger
-            .append_op(&PersistedOp::FraudResolution {
-                claim_id: id.clone(),
-                status: normalized.clone(),
-            })
-            .map_err(|e| {
-                ApiError::ServiceUnavailable(format!("failed to persist fraud decision: {e}"))
-            })?;
-        state.record_audit(
+        let audit = AuditLogEntry::new(
             "FRAUD_DECISION",
             &principal.user_id,
             None,
             format!("Resolved {id} as {normalized}"),
-        )?;
+        );
+        state
+            .ledger
+            .commit_fraud_resolution(id.clone(), normalized.clone(), audit)
+            .map_err(|e| {
+                ApiError::ServiceUnavailable(format!("failed to commit fraud decision: {e}"))
+            })?;
         store.fraud_queue[idx].status = normalized.clone();
     }
 
@@ -925,15 +918,18 @@ async fn create_sandbox_payout_handler(
         sandbox_only: true,
         created_at: Utc::now(),
     };
-    state.ledger.append_payout(&record).map_err(|e| {
-        ApiError::ServiceUnavailable(format!("failed to persist sandbox payout: {e}"))
-    })?;
-    state.record_audit(
+    let audit = AuditLogEntry::new(
         "SANDBOX_PAYOUT_CREATED",
         &principal.user_id,
         Some(zone.id.to_string()),
         format!("Simulated payout {} for ₹{}", record.id, record.amount_inr),
-    )?;
+    );
+    state
+        .ledger
+        .commit_payout(record.clone(), audit)
+        .map_err(|e| {
+            ApiError::ServiceUnavailable(format!("failed to commit sandbox payout: {e}"))
+        })?;
     store
         .sandbox_payouts
         .insert(key.to_string(), record.clone());

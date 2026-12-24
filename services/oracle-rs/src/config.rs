@@ -9,6 +9,7 @@ pub struct AppConfig {
     pub clerk_jwks_url: Option<String>,
     pub clerk_issuer: Option<String>,
     pub clerk_audience: Option<String>,
+    pub clerk_allowed_org_ids: Vec<String>,
     pub poll_interval_secs: u64,
     pub enable_background_poll: bool,
     pub open_meteo_weather_url: String,
@@ -55,6 +56,14 @@ impl AppConfig {
         let clerk_jwks_url = non_empty_env("CLERK_JWKS_URL");
         let clerk_issuer = non_empty_env("CLERK_ISSUER");
         let clerk_audience = non_empty_env("CLERK_AUDIENCE");
+        let clerk_allowed_org_ids = match env::var("CLERK_ALLOWED_ORG_IDS") {
+            Ok(raw) if !raw.trim().is_empty() => raw
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
 
         let poll_interval_secs = parse_u64_env("POLL_INTERVAL_SECS", 300)?.max(30);
         let enable_background_poll = parse_bool_env("ENABLE_BACKGROUND_POLL", true);
@@ -81,6 +90,7 @@ impl AppConfig {
             clerk_jwks_url,
             clerk_issuer,
             clerk_audience,
+            clerk_allowed_org_ids,
             poll_interval_secs,
             enable_background_poll,
             open_meteo_weather_url,
@@ -102,6 +112,7 @@ impl AppConfig {
             clerk_jwks_url: None,
             clerk_issuer: None,
             clerk_audience: None,
+            clerk_allowed_org_ids: Vec::new(),
             poll_interval_secs: 300,
             enable_background_poll: false,
             open_meteo_weather_url: "https://api.open-meteo.com/v1/forecast".to_string(),

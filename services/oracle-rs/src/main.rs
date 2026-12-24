@@ -32,6 +32,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.clerk_jwks_url.clone(),
         config.clerk_issuer.clone(),
         config.clerk_audience.clone(),
+        config.clerk_allowed_org_ids.clone(),
     )?;
 
     if !verifier.is_configured() {

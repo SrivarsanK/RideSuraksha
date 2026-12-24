@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { MapPin, Globe, ShieldCheck, RefreshCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -65,42 +65,69 @@ export function ZoneRiskMap({ className }: { className?: string }) {
   const [tierFilter, setTierFilter] = useState<'ALL' | ZoneTier>('ALL');
   const [refreshing, setRefreshing] = useState(false);
   const refreshVersion = useDashboardStore((s) => s.refreshVersion);
+  const reconcilePausedZones = useDashboardStore((s) => s.reconcilePausedZones);
+  const requestGenRef = useRef(0);
+  const mountedRef = useRef(true);
 
-  const loadZones = async () => {
-    setRefreshing(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestGenRef.current += 1;
+    };
+  }, []);
+
+  const runZonesFetch = useCallback(async () => {
+    const gen = ++requestGenRef.current;
     try {
       const resp = await getChennaiZonesLive();
+      if (!mountedRef.current || gen !== requestGenRef.current) return;
       if (resp.zones.length > 0) {
         setZones(resp.zones);
         setOracleSource(resp.oracle_source);
         setRefreshError(null);
+        if (resp.oracle_source !== 'open-meteo-direct-fallback') {
+          reconcilePausedZones(
+            resp.zones.filter((z) => z.issuances_paused).map((z) => z.id)
+          );
+        }
       }
     } catch {
-      setRefreshError('Refresh failed; retaining last loaded telemetry snapshot');
+      if (!mountedRef.current || gen !== requestGenRef.current) return;
+      setRefreshError('Live telemetry refresh failed; retaining last loaded snapshot');
     } finally {
-      setRefreshing(false);
+      if (mountedRef.current && gen === requestGenRef.current) {
+        setRefreshing(false);
+      }
     }
+  }, [reconcilePausedZones]);
+
+  const handleManualRefresh = () => {
+    setRefreshing(true);
+    void runZonesFetch();
   };
 
   useEffect(() => {
-    let active = true;
+    const gen = ++requestGenRef.current;
     getChennaiZonesLive()
       .then((resp) => {
-        if (active && resp.zones.length > 0) {
+        if (!mountedRef.current || gen !== requestGenRef.current) return;
+        if (resp.zones.length > 0) {
           setZones(resp.zones);
           setOracleSource(resp.oracle_source);
           setRefreshError(null);
+          if (resp.oracle_source !== 'open-meteo-direct-fallback') {
+            reconcilePausedZones(
+              resp.zones.filter((z) => z.issuances_paused).map((z) => z.id)
+            );
+          }
         }
       })
       .catch(() => {
-        if (active) {
-          setRefreshError('Live telemetry unavailable; showing retained snapshot');
-        }
+        if (!mountedRef.current || gen !== requestGenRef.current) return;
+        setRefreshError('Live telemetry refresh failed; retaining last loaded snapshot');
       });
-    return () => {
-      active = false;
-    };
-  }, [refreshVersion]);
+  }, [reconcilePausedZones, refreshVersion]);
 
   const counts = {
     ALL: zones.length,
@@ -149,7 +176,7 @@ export function ZoneRiskMap({ className }: { className?: string }) {
           ))}
           <button
             type="button"
-            onClick={loadZones}
+            onClick={handleManualRefresh}
             disabled={refreshing}
             className="px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-widest border border-white/10 bg-white/[0.04] text-secondary hover:bg-secondary/10 flex items-center gap-1.5"
           >

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDashboardStore } from '@/store/dashboardStore';
 import { getActiveTriggers } from '@/services/api';
 import { TriggerEvent } from '@/types';
@@ -13,6 +13,7 @@ export function useTriggers() {
   const [triggers, setTriggers] = useState<TriggerEvent[]>([]);
   const setActiveTriggers = useDashboardStore((s) => s.setActiveTriggers);
   const refreshVersion = useDashboardStore((s) => s.refreshVersion);
+  const hasLiveDataRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -28,11 +29,17 @@ export function useTriggers() {
         } else {
           const data = await getActiveTriggers();
           if (!active) return;
+          hasLiveDataRef.current = true;
           setTriggers(data);
           setActiveTriggers(data);
           setError(null);
         }
       } catch {
+        if (!active) return;
+        if (hasLiveDataRef.current) {
+          setError('Refresh failed; retaining last live snapshot');
+          return;
+        }
         const { mockTriggers } = await import('@/data/mock/triggers');
         if (!active) return;
         setTriggers(mockTriggers);

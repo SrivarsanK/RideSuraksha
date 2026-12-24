@@ -1,7 +1,8 @@
 # ============================================================
-# RideSuraksha — Render Blueprint (render.yaml)
+# RideSuraksha -- Render Blueprint (render.yaml)
 # Deploys the single lean Rust 1.97 Oracle API (~18 MB RAM)
-# comfortably within Render's 512 MB Free Tier.
+# with a Render Persistent Disk mounted at /data so the
+# atomic append-only JSONL journal survives restarts and redeploys.
 # ============================================================
 
 services:
@@ -10,8 +11,12 @@ services:
     runtime: docker
     rootDir: services/oracle-rs
     dockerfilePath: ./Dockerfile
-    plan: free
+    plan: starter
     healthCheckPath: /health
+    disk:
+      name: ridesuraksha-oracle-ledger
+      mountPath: /data
+      sizeGB: 1
     envVars:
       - key: HOST
         value: "0.0.0.0"
@@ -23,7 +28,6 @@ services:
         value: "true"
       - key: TRUSTED_PROXY_HOPS
         value: "1"
-      # Mount a persistent disk at /data in production so sandbox payouts and audit logs survive restarts
       - key: STATE_DIR
         value: "/data"
       - key: POLL_INTERVAL_SECS
@@ -39,4 +43,7 @@ services:
       - key: CLERK_JWKS_URL
         sync: false
       - key: CLERK_ISSUER
+        sync: false
+      # Comma-separated approved Clerk organization IDs for org-scoped INSURER/ADMIN claims
+      - key: CLERK_ALLOWED_ORG_IDS
         sync: false

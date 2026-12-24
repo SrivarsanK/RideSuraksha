@@ -16,6 +16,8 @@ const OracleStreamContext = createContext<OracleStreamContextType>({
 
 export const useOracleStream = () => useContext(OracleStreamContext);
 
+const REFRESH_COALESCE_MS = 250;
+
 export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
   const [isConnected, setIsConnected] = useState(false);
   const [lastEventAt, setLastEventAt] = useState<string | null>(null);
@@ -26,14 +28,22 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
       return;
     }
 
+    let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleCoalescedRefresh = () => {
+      if (coalesceTimer !== null) return;
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = null;
+        useDashboardStore.getState().bumpRefreshVersion();
+      }, REFRESH_COALESCE_MS);
+    };
+
     const source = new EventSource(`${ORACLE_API_URL}/api/v1/stream`);
 
     source.addEventListener('oracle:connected', () => {
       setIsConnected(true);
       setLastEventAt(new Date().toISOString());
-      // On SSE reconnect, invalidate cached REST snapshots so panels re-sync.
       if (hasConnectedOnceRef.current) {
-        useDashboardStore.getState().bumpRefreshVersion();
+        scheduleCoalescedRefresh();
       } else {
         hasConnectedOnceRef.current = true;
       }
@@ -42,7 +52,7 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     source.addEventListener('oracle:poll', () => {
       setIsConnected(true);
       setLastEventAt(new Date().toISOString());
-      useDashboardStore.getState().bumpRefreshVersion();
+      scheduleCoalescedRefresh();
     });
 
     source.addEventListener('zone:status', (evt) => {
@@ -58,13 +68,14 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
       } catch {
         // ignore malformed SSE frame
       }
-      useDashboardStore.getState().bumpRefreshVersion();
+      scheduleCoalescedRefresh();
     });
 
     source.addEventListener('trigger:fired', (evt) => {
       setLastEventAt(new Date().toISOString());
-      // Invalidate REST snapshots instead of pushing raw trigger events into gauge state.
-      useDashboardStore.getState().bumpRefreshVersion();
+      // Coalesce burst trigger events + subsequent oracle:poll into one snapshot refresh,
+      // while preserving refreshes for standalone simulated trigger events.
+      scheduleCoalescedRefresh();
       try {
         const parsed = JSON.parse((evt as MessageEvent).data);
         const eventData = parsed?.data;
@@ -87,6 +98,9 @@ export const SocketProvider = ({ children }: { children: React.ReactNode }) => {
     };
 
     return () => {
+      if (coalesceTimer !== null) {
+        clearTimeout(coalesceTimer);
+      }
       source.close();
       setIsConnected(false);
     };

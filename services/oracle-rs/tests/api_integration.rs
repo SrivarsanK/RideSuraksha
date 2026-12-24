@@ -93,7 +93,7 @@ impl TestRsaSigner {
         encode(&header, &claims, &self.encoding_key).expect("sign test RS256 token")
     }
 
-    fn sign_v2_org_role(&self, sub: &str, org_rol: &str) -> String {
+    fn sign_v2_org_role(&self, sub: &str, org_id: &str, org_rol: &str) -> String {
         #[derive(Serialize)]
         struct ClaimsV2<'a> {
             sub: &'a str,
@@ -112,7 +112,7 @@ impl TestRsaSigner {
             iss: "https://clerk.ridesuraksha.test",
             exp: (now + 600) as usize,
             nbf: (now - 10) as usize,
-            o: json!({ "id": "org_1", "rol": org_rol }),
+            o: json!({ "id": org_id, "rol": org_rol }),
         };
 
         encode(&header, &claims, &self.encoding_key).expect("sign v2 test RS256 token")
@@ -157,9 +157,10 @@ fn build_test_state(
             &s.jwks,
             Some("https://clerk.ridesuraksha.test".to_string()),
             None,
+            vec!["org_approved".to_string()],
         )
         .expect("static jwks"),
-        None => ClerkJwtVerifier::new(None, None, None).expect("empty verifier"),
+        None => ClerkJwtVerifier::new(None, None, None, Vec::new()).expect("empty verifier"),
     };
     AppState::new(cfg, verifier).expect("state")
 }
@@ -715,20 +716,38 @@ async fn remote_auth_requires_issuer_supports_v2_org_role_and_throttles_unknown_
         Some("https://example.invalid/.well-known/jwks.json".to_string()),
         None,
         None,
+        Vec::new(),
     )
     .expect("construct verifier");
     assert!(!missing_issuer.is_configured());
     assert!(missing_issuer.verify_token("not-even-used").await.is_err());
 
-    // 2. Clerk v2 `o.rol` claim authorizes insurer ops
+    // 2. Clerk v2 `o.rol` claim authorizes ONLY when `o.id` is in CLERK_ALLOWED_ORG_IDS
     let signer = TestRsaSigner::generate();
-    let v2_token = signer.sign_v2_org_role("user_v2_org_admin", "org:insurer");
     let app = build_test_app(Some(&signer), 120);
+
+    let untrusted_org_token =
+        signer.sign_v2_org_role("user_other_org", "org_untrusted", "org:admin");
+    let r_untrusted = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/audit")
+                .header("authorization", format!("Bearer {untrusted_org_token}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_untrusted.status(), StatusCode::FORBIDDEN);
+
+    let approved_org_token =
+        signer.sign_v2_org_role("user_v2_org_admin", "org_approved", "org:insurer");
     let r_v2 = app
         .oneshot(
             Request::builder()
                 .uri("/api/v1/audit")
-                .header("authorization", format!("Bearer {v2_token}"))
+                .header("authorization", format!("Bearer {approved_org_token}"))
                 .body(Body::empty())
                 .expect("req"),
         )
@@ -771,6 +790,7 @@ async fn remote_auth_requires_issuer_supports_v2_org_role_and_throttles_unknown_
         Some(format!("http://{addr}/jwks.json")),
         Some("https://clerk.ridesuraksha.test".to_string()),
         None,
+        Vec::new(),
     )
     .expect("remote verifier");
     assert!(remote_verifier.is_configured());

@@ -128,6 +128,8 @@
     "summarySimulatedSuffix": "(Simulated)",
     "summaryUpi": "Sandbox UPI",
     "goToDashboard": "Go to Dashboard",
+    "editZonesButton": "Edit Coverage Zones",
+    "completionFailedError": "Unable to complete sandbox enrollment right now. Please retry.",
     "footerNotice": "RideSuraksha Parametric Sandbox Companion · No Aadhaar / PAN Stored"
   },
   "policy": {
@@ -225,6 +227,19 @@
     "parametricTrigger": "Open-Meteo Oracle",
     "prioritySupport": "Sandbox Docs",
     "speakToAuditor": "View Rule Docs",
-    "trustTier": "Sandbox Mode Active"
+    "trustTier": "Sandbox Mode Active",
+    "validationMissingInput": "Attach situational video evidence and describe the disruption before continuing.",
+    "submitFailedFallback": "Unable to launch sandbox claim audit. Please retry.",
+    "auditNotRecordedTitle": "Sandbox Evaluation Not Recorded",
+    "auditRetryButton": "Retry Evaluation",
+    "auditReturnDashboard": "Return to Dashboard",
+    "auditStorageError": "Unable to persist local sandbox record in browser storage.",
+    "auditGenericError": "Unable to record local sandbox evaluation. Check browser storage and retry.",
+    "auditRecordedTitle": "Sandbox Filing Recorded",
+    "auditSandboxPreviewNotice": "IRDAI Sandbox Preview · No Real Funds Disbursed",
+    "auditFraudOutcomeLabel": "Fraud Rule Outcome",
+    "auditSimulatedPreviewLabel": "Simulated Payout Preview",
+    "auditLocalOnlyFooter": "Recorded in browser sandbox history only. No real-money settlement was executed.",
+    "sandboxFilingBadge": "Sandbox Filing (Local Preview)"
   }
 }

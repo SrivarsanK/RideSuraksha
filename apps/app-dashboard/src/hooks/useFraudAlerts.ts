@@ -15,9 +15,13 @@ export function useFraudAlerts() {
   const setFraudAlerts = useDashboardStore((s) => s.setFraudAlerts);
   const insurerBearerToken = useDashboardStore((s) => s.insurerBearerToken);
   const refreshVersion = useDashboardStore((s) => s.refreshVersion);
+  const fraudRefreshTick = useDashboardStore((s) => s.fraudRefreshTick);
+  const fraudMutationGen = useDashboardStore((s) => s.fraudMutationGen);
 
   useEffect(() => {
     let active = true;
+    const mutationGenAtStart = useDashboardStore.getState().fraudMutationGen;
+
     async function fetchData() {
       setLoading(true);
       try {
@@ -43,7 +47,10 @@ export function useFraudAlerts() {
         }
 
         const data = await getFlaggedClaims(token);
-        if (!active) return;
+        // Discard stale pre-mutation queue reads if a resolution committed while this GET was in flight.
+        if (!active || useDashboardStore.getState().fraudMutationGen !== mutationGenAtStart) {
+          return;
+        }
         const activeItems = data.filter(
           (item) => item.status === 'PENDING_REVIEW' || item.status === 'INVESTIGATING'
         );
@@ -52,21 +59,26 @@ export function useFraudAlerts() {
         setAlerts(activeItems);
         setFraudAlerts(activeItems);
       } catch (err) {
-        if (!active) return;
-        const msg = err instanceof Error ? err.message : 'Unable to authenticate with Rust Oracle fraud queue';
+        if (!active || useDashboardStore.getState().fraudMutationGen !== mutationGenAtStart) {
+          return;
+        }
+        const msg =
+          err instanceof Error ? err.message : 'Unable to authenticate with Rust Oracle fraud queue';
         setAuthRequired(false);
         setError(msg);
         setAlerts([]);
         setFraudAlerts([]);
       } finally {
-        if (active) setLoading(false);
+        if (active && useDashboardStore.getState().fraudMutationGen === mutationGenAtStart) {
+          setLoading(false);
+        }
       }
     }
     fetchData();
     return () => {
       active = false;
     };
-  }, [setFraudAlerts, insurerBearerToken, refreshVersion]);
+  }, [setFraudAlerts, insurerBearerToken, refreshVersion, fraudRefreshTick, fraudMutationGen]);
 
   return { alerts, loading, error, authRequired };
 }

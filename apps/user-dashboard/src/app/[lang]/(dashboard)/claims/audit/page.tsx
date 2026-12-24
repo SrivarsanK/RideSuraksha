@@ -10,6 +10,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Translate } from "@/components/ui/translate";
+import { useLanguage } from "@/contexts/LanguageContext";
 import { DashboardAPI } from "@/lib/api/dashboard";
 
 const AUDIT_STEPS = [
@@ -30,29 +31,79 @@ export default function ClaimAuditPage() {
 function ClaimAuditContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const title = searchParams.get("title") || "Environmental Disruption";
-  const amount = searchParams.get("amount") || "500";
-  const zone = searchParams.get("zone") || "CH-ORG-01";
-  const reason = searchParams.get("reason") || `Sandbox audit evaluation for ${title}`;
-  const triggerId = searchParams.get("triggerId") || undefined;
+  const { t } = useLanguage();
   const claimIdParam = searchParams.get("claimId") || undefined;
+
+  const [pendingContext] = useState<{
+    claimId: string;
+    title: string;
+    amount: string;
+    zone: string;
+    reason: string;
+    triggerId?: string;
+  }>(() => {
+    const fallbackId = claimIdParam || `SBX-${Date.now().toString(36).toUpperCase()}`;
+    const fallbackTitle = searchParams.get("title") || "Environmental Disruption";
+    const fallbackAmount = searchParams.get("amount") || "500";
+    const fallbackZone = searchParams.get("zone") || "CH-ORG-01";
+    const fallbackTriggerId = searchParams.get("triggerId") || undefined;
+
+    if (typeof window !== "undefined" && claimIdParam) {
+      try {
+        const storedRaw = sessionStorage.getItem(`RideSuraksha_pending_claim_${claimIdParam}`);
+        if (storedRaw) {
+          const parsed = JSON.parse(storedRaw) as {
+            title?: string;
+            amount?: number | string;
+            zone?: string;
+            reason?: string;
+            triggerId?: string;
+          };
+          return {
+            claimId: fallbackId,
+            title: parsed.title || fallbackTitle,
+            amount: String(parsed.amount ?? fallbackAmount),
+            zone: parsed.zone || fallbackZone,
+            reason: parsed.reason || `Sandbox audit evaluation for ${parsed.title || fallbackTitle}`,
+            triggerId: parsed.triggerId || fallbackTriggerId,
+          };
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    return {
+      claimId: fallbackId,
+      title: fallbackTitle,
+      amount: fallbackAmount,
+      zone: fallbackZone,
+      reason: `Sandbox audit evaluation for ${fallbackTitle}`,
+      triggerId: fallbackTriggerId,
+    };
+  });
+
+  const title = pendingContext.title;
+  const zone = pendingContext.zone;
+  const reason = pendingContext.reason;
+  const triggerId = pendingContext.triggerId;
 
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [isComplete, setIsComplete] = useState(false);
-  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditErrorKey, setAuditErrorKey] = useState<string | null>(null);
   const [evalOutcome, setEvalOutcome] = useState<string>("NOT_EVALUATED");
   const [evalMessage, setEvalMessage] = useState<string>("");
   const [completedSteps, setCompletedSteps] = useState<string[]>([]);
-  const [dynamicAmount, setDynamicAmount] = useState<string>(amount);
+  const [dynamicAmount, setDynamicAmount] = useState<string>(pendingContext.amount);
   const [auditReceipt] = useState(() => ({
-    txId: claimIdParam || `SBX-${Date.now().toString(36).toUpperCase()}`,
+    txId: pendingContext.claimId,
     blockNo: 420108,
     latencyMs: 64,
   }));
 
   useEffect(() => {
     async function fetchLatestAmount() {
-      if (!searchParams.get("amount")) {
+      if (!searchParams.get("amount") && !claimIdParam) {
         try {
           const summary = await DashboardAPI.getSummary();
           if (summary.latestTrigger) {
@@ -64,7 +115,7 @@ function ClaimAuditContent() {
       }
     }
     fetchLatestAmount();
-  }, [searchParams]);
+  }, [searchParams, claimIdParam]);
 
   const handleFinalize = React.useCallback(async () => {
     try {
@@ -76,21 +127,24 @@ function ClaimAuditContent() {
         reason,
       });
       if (!result.success) {
-        setAuditError(result.message || "Sandbox evaluation failed to record.");
+        setAuditErrorKey("claims.auditStorageError");
         return;
+      }
+      if (typeof window !== "undefined" && claimIdParam) {
+        try {
+          sessionStorage.removeItem(`RideSuraksha_pending_claim_${claimIdParam}`);
+        } catch {
+          // ignore
+        }
       }
       setEvalOutcome(result.fraudOutcome);
       setEvalMessage(result.message);
       await new Promise((resolve) => setTimeout(resolve, 400));
       setIsComplete(true);
-    } catch (err) {
-      setAuditError(
-        err instanceof Error
-          ? err.message
-          : "Unable to record local sandbox evaluation. Check browser storage and retry."
-      );
+    } catch {
+      setAuditErrorKey("claims.auditGenericError");
     }
-  }, [auditReceipt.txId, dynamicAmount, reason, triggerId, zone]);
+  }, [auditReceipt.txId, claimIdParam, dynamicAmount, reason, triggerId, zone]);
 
   useEffect(() => {
     if (currentStepIndex < AUDIT_STEPS.length) {
@@ -108,7 +162,7 @@ function ClaimAuditContent() {
     }
   }, [currentStepIndex, handleFinalize]);
 
-  if (auditError) {
+  if (auditErrorKey) {
     return (
       <div className="min-h-[85vh] flex flex-col items-center justify-center p-6">
         <div className="w-full max-w-lg text-center space-y-6 glass-strong border border-rose-500/30 rounded-[40px] p-10">
@@ -116,25 +170,25 @@ function ClaimAuditContent() {
             <ShieldAlert className="w-10 h-10 text-rose-400" />
           </div>
           <h1 className="text-3xl font-black text-white uppercase tracking-tight">
-            Sandbox Evaluation Not Recorded
+            <Translate text="claims.auditNotRecordedTitle" />
           </h1>
-          <p className="text-xs text-rose-200/90 leading-relaxed">{auditError}</p>
+          <p className="text-xs text-rose-200/90 leading-relaxed">{t(auditErrorKey)}</p>
           <div className="flex gap-3 pt-2">
             <Button
               onClick={() => {
-                setAuditError(null);
+                setAuditErrorKey(null);
                 void handleFinalize();
               }}
               className="flex-1 h-12 rounded-2xl bg-primary text-white font-black uppercase text-xs tracking-widest"
             >
-              Retry Evaluation
+              <Translate text="claims.auditRetryButton" />
             </Button>
             <Button
               variant="outline"
               onClick={() => router.push("/dashboard")}
               className="flex-1 h-12 rounded-2xl border-white/15 text-white font-black uppercase text-xs tracking-widest"
             >
-              Return to Dashboard
+              <Translate text="claims.auditReturnDashboard" />
             </Button>
           </div>
         </div>
@@ -181,7 +235,7 @@ function ClaimAuditContent() {
               transition={{ delay: 0.4 }}
               className="text-4xl font-black text-white italic tracking-tighter uppercase leading-none"
             >
-              Sandbox Filing Recorded
+              <Translate text="claims.auditRecordedTitle" />
             </motion.h1>
             <motion.p 
               initial={{ opacity: 0 }}
@@ -189,7 +243,7 @@ function ClaimAuditContent() {
               transition={{ delay: 0.6 }}
               className="text-amber-300/90 font-bold uppercase tracking-[0.25em] text-[10px]"
             >
-              IRDAI Sandbox Preview • No Real Funds Disbursed
+              <Translate text="claims.auditSandboxPreviewNotice" />
             </motion.p>
           </div>
 
@@ -201,7 +255,9 @@ function ClaimAuditContent() {
               </div>
 
               <div className="flex justify-between items-center">
-                <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.2em]">Fraud Rule Outcome</span>
+                <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.2em]">
+                  <Translate text="claims.auditFraudOutcomeLabel" />
+                </span>
                 <span className={`text-xs font-black uppercase tracking-widest ${isRuleApproved ? "text-emerald-400" : "text-amber-300"}`}>
                   {evalOutcome}
                 </span>
@@ -210,7 +266,9 @@ function ClaimAuditContent() {
               <div className="h-px bg-gradient-to-r from-transparent via-white/[0.08] to-transparent" />
               
               <div className="flex flex-col items-center gap-2 py-2">
-                <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.3em]">Simulated Payout Preview</span>
+                <span className="text-[10px] uppercase font-black text-white/20 tracking-[0.3em]">
+                  <Translate text="claims.auditSimulatedPreviewLabel" />
+                </span>
                 <motion.span 
                   initial={{ scale: 0.9 }}
                   animate={{ scale: 1 }}
@@ -219,7 +277,7 @@ function ClaimAuditContent() {
                   ₹{Number(dynamicAmount).toLocaleString('en-IN')}
                 </motion.span>
                 <p className="text-[11px] font-medium text-white/60 mt-2 leading-relaxed">
-                  {evalMessage || "Recorded in browser sandbox history only. No real-money settlement was executed."}
+                  {evalMessage || t("claims.auditLocalOnlyFooter")}
                 </p>
               </div>
             </CardContent>
@@ -230,7 +288,7 @@ function ClaimAuditContent() {
             className="w-full h-20 rounded-[32px] bg-white text-black hover:bg-white/90 font-black uppercase text-[13px] tracking-[0.3em] italic transition-all group overflow-hidden relative"
           >
             <span className="relative z-10 flex items-center justify-center gap-3">
-              <Translate text="Return to Dashboard" />
+              <Translate text="claims.auditReturnDashboard" />
               <ArrowRight className="w-5 h-5 group-hover:translate-x-2 transition-transform" />
             </span>
           </Button>

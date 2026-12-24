@@ -23,6 +23,8 @@ interface DashboardState {
   selectedCity: City | 'ALL';
   socketConnected: boolean;
   refreshVersion: number;
+  fraudRefreshTick: number;
+  fraudMutationGen: number;
   insurerBearerToken: string;
   lastUpdated: Date | null;
 
@@ -36,10 +38,13 @@ interface DashboardState {
   resolveFraudAlert: (id: string, resolution: 'approve' | 'reject' | 'investigate') => void;
   setForecasts: (forecasts: ZoneForecast[]) => void;
   setZonePaused: (zoneId: string, paused: boolean) => void;
+  reconcilePausedZones: (pausedZoneIds: string[]) => void;
   toggleZonePause: (zoneId: string) => void;
   setSelectedCity: (city: City | 'ALL') => void;
   setSocketConnected: (connected: boolean) => void;
   bumpRefreshVersion: () => void;
+  bumpFraudRefreshTick: () => void;
+  bumpFraudMutationGen: () => void;
   setInsurerBearerToken: (token: string) => void;
 
   // Computed
@@ -60,6 +65,8 @@ export const useDashboardStore = create<DashboardState>()(
       selectedCity: 'ALL' as City | 'ALL',
       socketConnected: false,
       refreshVersion: 0,
+      fraudRefreshTick: 0,
+      fraudMutationGen: 0,
       insurerBearerToken: '',
       lastUpdated: null,
 
@@ -133,6 +140,13 @@ export const useDashboardStore = create<DashboardState>()(
           'setZonePaused'
         ),
 
+      reconcilePausedZones: (pausedZoneIds) =>
+        set(
+          { pausedZones: new Set(pausedZoneIds), lastUpdated: new Date() },
+          false,
+          'reconcilePausedZones'
+        ),
+
       toggleZonePause: (zoneId) =>
         set(
           (state) => {
@@ -158,6 +172,20 @@ export const useDashboardStore = create<DashboardState>()(
           (state) => ({ refreshVersion: state.refreshVersion + 1, lastUpdated: new Date() }),
           false,
           'bumpRefreshVersion'
+        ),
+
+      bumpFraudRefreshTick: () =>
+        set(
+          (state) => ({ fraudRefreshTick: state.fraudRefreshTick + 1 }),
+          false,
+          'bumpFraudRefreshTick'
+        ),
+
+      bumpFraudMutationGen: () =>
+        set(
+          (state) => ({ fraudMutationGen: state.fraudMutationGen + 1 }),
+          false,
+          'bumpFraudMutationGen'
         ),
 
       setInsurerBearerToken: (token) =>

@@ -17,9 +17,11 @@ export function FraudPanel() {
   const fraudAlerts = useDashboardStore((s) => s.fraudAlerts);
   const insurerBearerToken = useDashboardStore((s) => s.insurerBearerToken);
   const setInsurerBearerToken = useDashboardStore((s) => s.setInsurerBearerToken);
+  const bumpFraudRefreshTick = useDashboardStore((s) => s.bumpFraudRefreshTick);
+  const bumpFraudMutationGen = useDashboardStore((s) => s.bumpFraudMutationGen);
   const resolveFraudAlert = useDashboardStore((s) => s.resolveFraudAlert);
   const [tokenInput, setTokenInput] = useState(insurerBearerToken);
-  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [pendingIds, setPendingIds] = useState<Set<string>>(() => new Set());
 
   const handleResolve = async (
     claimId: string,
@@ -30,6 +32,8 @@ export function FraudPanel() {
       investigate: 'INVESTIGATING',
       reject: 'REJECTED',
     } as const;
+
+    if (pendingIds.has(claimId)) return;
 
     if (USE_MOCK) {
       resolveFraudAlert(claimId, action);
@@ -42,22 +46,37 @@ export function FraudPanel() {
       return;
     }
 
-    setResolvingId(claimId);
+    setPendingIds((prev) => {
+      const next = new Set(prev);
+      next.add(claimId);
+      return next;
+    });
+
     try {
       await resolveFlaggedClaim(claimId, decisionMap[action], token);
+      // Invalidate any in-flight pre-mutation queue GETs, apply resolution, and trigger authoritative re-sync.
+      bumpFraudMutationGen();
       resolveFraudAlert(claimId, action);
       toast.success(`Fraud decision persisted to Rust Oracle: ${claimId} -> ${decisionMap[action]}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to commit fraud decision';
       toast.error(msg);
     } finally {
-      setResolvingId(null);
+      setPendingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(claimId);
+        return next;
+      });
     }
   };
 
   const handleConnectToken = (e: React.FormEvent) => {
     e.preventDefault();
-    setInsurerBearerToken(tokenInput.trim());
+    const trimmed = tokenInput.trim();
+    if (!trimmed) return;
+    setInsurerBearerToken(trimmed);
+    // Explicitly retry even if the submitted JWT matches the previously stored token.
+    bumpFraudRefreshTick();
   };
 
   if (loading) {
@@ -113,7 +132,7 @@ export function FraudPanel() {
             disabled={!tokenInput.trim()}
             className="w-full h-10 rounded-xl bg-primary hover:bg-primary/90 text-white text-[10px] font-black uppercase tracking-widest"
           >
-            Authenticate Fraud Queue
+            {error ? 'Retry Fraud Queue Connection' : 'Authenticate Fraud Queue'}
           </Button>
         </form>
       </div>
@@ -167,7 +186,7 @@ export function FraudPanel() {
           const config = isSevere
             ? { text: 'text-danger', border: 'border-danger/30', bg: 'bg-danger/10', glow: 'neon-danger' }
             : { text: 'text-warning', border: 'border-warning/30', bg: 'bg-warning/10', glow: 'neon-warning' };
-          const busy = resolvingId === alert.id;
+          const busy = pendingIds.has(alert.id);
 
           return (
             <div

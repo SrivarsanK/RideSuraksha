@@ -185,9 +185,18 @@ export class TriggerService {
         }
       }
 
+      // Derive a stable occurrence-specific bucket from the Open-Meteo current observation hour
+      // (YYYYMMDD-W{0..7}, 3h windows) so repeated polls of one storm deduplicate cleanly while
+      // later disruptions receive a distinct occurrence ID.
+      const obsRaw = typeof data?.current?.time === 'string' ? data.current.time : new Date().toISOString();
+      const obsMatch = obsRaw.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2})/);
+      const occurrenceBucket = obsMatch
+        ? `${obsMatch[1]}${obsMatch[2]}${obsMatch[3]}-W${Math.floor(Number(obsMatch[4]) / 3)}`
+        : new Date().toISOString().slice(0, 10);
+
       const events: TriggerEvent[] = [
         {
-          id: 'open-meteo-velachery-rain',
+          id: `open-meteo-velachery-rain-${occurrenceBucket}`,
           triggerType: 'RAINFALL',
           zoneId: 'CH-ORG-01',
           timestamp: new Date().toISOString(),
@@ -202,7 +211,7 @@ export class TriggerService {
           },
         },
         {
-          id: 'open-meteo-velachery-heat',
+          id: `open-meteo-velachery-heat-${occurrenceBucket}`,
           triggerType: 'HEAT_INDEX',
           zoneId: 'CH-ORG-01',
           timestamp: new Date().toISOString(),

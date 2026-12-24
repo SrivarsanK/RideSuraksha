@@ -12,6 +12,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Translate } from "@/components/ui/translate";
+import { useLanguage } from "@/contexts/LanguageContext";
 
 import type { Claim } from "./ClaimHistory";
 
@@ -24,6 +25,7 @@ const claimTypes = [
 export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { t } = useLanguage();
   const typeParam = searchParams.get('type');
   const titleParam = searchParams.get('title');
 
@@ -47,7 +49,7 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!video || !reason.trim()) {
-      setSubmitError("Attach situational video evidence and describe the disruption before continuing.");
+      setSubmitError(t("claims.validationMissingInput"));
       return;
     }
 
@@ -70,20 +72,25 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
         amountRequested: `₹${amount}`,
       });
 
-      const params = new URLSearchParams();
-      params.set('title', titleParam || claimType);
-      params.set('amount', String(amount));
-      params.set('zone', zone);
-      params.set('reason', reason.trim().slice(0, 240));
-      params.set('claimId', claimId);
-      if (triggerId) params.set('triggerId', triggerId);
+      // Keep worker free-text explanation out of the navigation URL; hand off via sessionStorage keyed by opaque claimId.
+      const pendingPayload = {
+        claimId,
+        title: titleParam || claimType,
+        amount,
+        zone,
+        reason: reason.trim().slice(0, 500),
+        triggerId: triggerId || undefined,
+      };
+      try {
+        sessionStorage.setItem(`RideSuraksha_pending_claim_${claimId}`, JSON.stringify(pendingPayload));
+      } catch {
+        // If sessionStorage is blocked, audit page falls back to non-PII defaults without placing reason in URL.
+      }
 
       // Single persistence owner is /claims/audit (idempotent by claimId/triggerId).
-      router.push(`/claims/audit?${params.toString()}`);
-    } catch (err) {
-      setSubmitError(
-        err instanceof Error ? err.message : "Unable to launch sandbox claim audit. Please retry."
-      );
+      router.push(`/claims/audit?claimId=${encodeURIComponent(claimId)}`);
+    } catch {
+      setSubmitError(t("claims.submitFailedFallback"));
       setIsSubmitting(false);
     }
   };

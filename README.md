@@ -74,10 +74,10 @@ cd services/oracle-rs
 cargo test
 PORT=8080 cargo run --release
 ```
-Open-Meteo weather and air-quality polling requires **zero API keys**. Set both `CLERK_JWKS_URL` and `CLERK_ISSUER` to enable authenticated insurer/admin mutations (mutations fail closed with `401 Unauthorized` when either is unset). Accepted Clerk role claims for `INSURER` / `ADMIN` access are `role`, `org_role`, Clerk v2 `o.rol`, `public_metadata.role`, and `metadata.role`.
+Open-Meteo weather and air-quality polling requires **zero API keys**. Set both `CLERK_JWKS_URL` and `CLERK_ISSUER` to enable authenticated insurer/admin mutations (mutations fail closed with `401 Unauthorized` when either is unset). Accepted application role claims for `INSURER` / `ADMIN` access are `role`, `public_metadata.role`, and `metadata.role`; organization-scoped claims (`org_role` and Clerk v2 `o.rol`) are accepted **only** when the token's organization ID (`org_id` / `o.id`) is listed in `CLERK_ALLOWED_ORG_IDS`.
 
 State durability and proxy settings:
-- `STATE_DIR` (default `./data`, `/data` in Docker): fsynced append-only JSONL ledger storing sandbox payout receipts, non-evicting audit entries, paused corridors, and fraud decisions across restarts.
+- `STATE_DIR` (default `./data`, `/data` in Docker): atomic fsynced append-only JSONL journal (`journal.jsonl`) committing each sandbox payout, corridor pause, or fraud resolution together with its non-evicting audit entry in a single crash-recoverable record.
 - `TRUST_PROXY=true` + `TRUSTED_PROXY_HOPS=1`: walks `X-Forwarded-For` from the right so spoofed client headers cannot bypass per-IP rate limits.
 
 ### 2. Run the Web Portals
@@ -111,8 +111,8 @@ pnpm build
 ```
 
 ## Deployment
-- **Rust Oracle:** Deploy `services/oracle-rs/Dockerfile` via `render.yaml` on Render Free Tier (512 MB RAM) or Fly.io with `CORS_ORIGINS`, `CLERK_JWKS_URL`, `CLERK_ISSUER`, and `TRUSTED_PROXY_HOPS` matching your ingress proxy chain. Mount a persistent disk at `STATE_DIR=/data` so sandbox payouts and append-only audit logs survive container restarts.
-- **Convex Staged Migration (Existing Deployments):** Before pushing the tightened schema to a pre-existing Convex deployment containing legacy KYC/onboarding records, run `npx convex run migrations:stripLegacyUserFields` and `npx convex run migrations:backfillZoneTiers` to scrub deprecated fields (`aadhar`, `partnerId`, `mobile`, `upiId`, `pancardStorageId`, `selfieStorageId`) and backfill `zones.tier`.
+- **Rust Oracle:** Deploy `services/oracle-rs/Dockerfile` via `render.yaml` on Render **Starter** (`plan: starter`) with the declared 1 GB Render Persistent Disk mounted at `STATE_DIR=/data` so `journal.jsonl` survives restarts and redeploys. Configure `CORS_ORIGINS`, `CLERK_JWKS_URL`, `CLERK_ISSUER`, `CLERK_ALLOWED_ORG_IDS` (if using Clerk org roles), and `TRUSTED_PROXY_HOPS` matching your ingress proxy chain. (For ephemeral stateless demo instances without persistent disk storage, set `STATE_DIR=memory` explicitly.)
+- **Convex Staged Migration (Existing Deployments):** Fresh deployments can push `convex/schema.ts` directly. Pre-existing Convex deployments containing legacy onboarding/KYC documents must follow the two-stage cursor-paginated migration runbook in `docs/CONVEX-STAGED-MIGRATION.md` (publishing `migrations.ts` under an intermediate compatible schema first, paginating `migrations:stripLegacyUserFields --prod` and `migrations:verifyLegacyCleanupComplete --prod` to completion, then deploying the tightened schema).
 - **Web Portals:** Deploy `apps/app-dashboard` and `apps/user-dashboard` independently on Vercel Hobby:
   - `apps/app-dashboard`: set `NEXT_PUBLIC_ORACLE_API_URL` (keyless Open-Meteo fallback also works for standalone map previews).
   - `apps/user-dashboard`: set `NEXT_PUBLIC_ORACLE_API_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and your real `NEXT_PUBLIC_CONVEX_URL` deployment URL.

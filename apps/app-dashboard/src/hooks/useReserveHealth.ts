@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useDashboardStore } from '@/store/dashboardStore';
 import { getGlobalReserves } from '@/services/api';
 
@@ -10,14 +10,16 @@ export function useReserveHealth() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const setReserveHealth = useDashboardStore((s) => s.setReserveHealth);
+  const reconcilePausedZones = useDashboardStore((s) => s.reconcilePausedZones);
   const refreshVersion = useDashboardStore((s) => s.refreshVersion);
+  const hasLiveDataRef = useRef(false);
 
   useEffect(() => {
     let active = true;
     async function fetchData() {
       try {
         if (USE_MOCK) {
-          await new Promise((r) => setTimeout(r, 600));
+          await new Promise((r) => setTimeout(r, 400));
           const { mockReserveHealth } = await import('@/data/mock/reserves');
           if (!active) return;
           setReserveHealth(mockReserveHealth);
@@ -25,11 +27,21 @@ export function useReserveHealth() {
         } else {
           const data = await getGlobalReserves();
           if (!active) return;
+          hasLiveDataRef.current = true;
           setReserveHealth(data);
+          // Reconcile cached pause flags from the authoritative Oracle snapshot.
+          const pausedIds = data.cities.flatMap((city) =>
+            city.zones.filter((z) => z.issuancesPaused).map((z) => z.id)
+          );
+          reconcilePausedZones(pausedIds);
           setError(null);
         }
       } catch {
-        // Fallback to mock on API failure (demo protection)
+        if (!active) return;
+        if (hasLiveDataRef.current) {
+          setError('Refresh failed; retaining last live snapshot');
+          return;
+        }
         const { mockReserveHealth } = await import('@/data/mock/reserves');
         if (!active) return;
         setReserveHealth(mockReserveHealth);
@@ -42,7 +54,7 @@ export function useReserveHealth() {
     return () => {
       active = false;
     };
-  }, [setReserveHealth, refreshVersion]);
+  }, [setReserveHealth, reconcilePausedZones, refreshVersion]);
 
   return { loading, error };
 }

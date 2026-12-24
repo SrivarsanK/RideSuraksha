@@ -52,7 +52,7 @@ export default function EnrollmentWizardPage() {
 function EnrollmentWizard() {
   const [step, setStep] = useState(1);
   const [scrolled, setScrolled] = useState(false);
-  const { language } = useLanguage();
+  const { language, t } = useLanguage();
   const pathname = usePathname();
   const router = useRouter();
 
@@ -307,9 +307,23 @@ function EnrollmentWizard() {
                 </div>
 
                 {completionError && (
-                  <p role="alert" className="w-full max-w-md mb-4 rounded-2xl bg-rose-500/15 border border-rose-500/30 p-3 text-xs font-bold text-rose-300">
-                    {completionError}
-                  </p>
+                  <div role="alert" className="w-full max-w-md mb-4 space-y-3">
+                    <p className="rounded-2xl bg-rose-500/15 border border-rose-500/30 p-3 text-xs font-bold text-rose-300">
+                      {completionError}
+                    </p>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setCompletionError(null);
+                        setStep(4);
+                        window.scrollTo({ top: 0, behavior: "smooth" });
+                      }}
+                      className="w-full h-11 rounded-full border-white/15 bg-white/5 text-white hover:bg-white/10 font-black uppercase tracking-widest text-xs"
+                    >
+                      <Translate text="onboarding.editZonesButton" />
+                    </Button>
+                  </div>
                 )}
 
                 <Button
@@ -317,22 +331,27 @@ function EnrollmentWizard() {
                   onClick={async () => {
                     setCompleting(true);
                     setCompletionError(null);
-                    const res = await completeOnboarding({
-                      zones: formData.zones,
-                      partner: formData.partner,
-                      workerToken: formData.workerToken,
-                    });
-                    if (res?.error) {
-                      setCompletionError(res.error);
-                      setCompleting(false);
-                      return;
-                    }
                     try {
-                      localStorage.setItem("RideSuraksha_upi", formData.sandboxPayoutHandle);
+                      const res = await completeOnboarding({
+                        zones: formData.zones,
+                        partner: formData.partner,
+                        workerToken: formData.workerToken,
+                      });
+                      if (!res?.success) {
+                        setCompletionError(res?.error || t("onboarding.completionFailedError"));
+                        return;
+                      }
+                      try {
+                        localStorage.setItem("RideSuraksha_upi", formData.sandboxPayoutHandle);
+                      } catch {
+                        // non-fatal if storage unavailable
+                      }
+                      window.location.href = `/${language}/dashboard`;
                     } catch {
-                      // non-fatal if storage unavailable
+                      setCompletionError(t("onboarding.completionFailedError"));
+                    } finally {
+                      setCompleting(false);
                     }
-                    window.location.href = `/${language}/dashboard`;
                   }}
                   className="w-full max-w-md h-14 bg-primary hover:bg-primary/90 text-white font-black uppercase tracking-widest text-sm rounded-full flex items-center justify-center gap-3 border-none"
                 >

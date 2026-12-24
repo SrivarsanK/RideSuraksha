@@ -191,18 +191,31 @@ export class DashboardAPI {
       reason: claimData.reason,
     };
 
+    let persistedId = recordId;
+    let persistedOutcome = fraudOutcome;
+
     if (typeof window !== "undefined") {
       try {
         const existingRaw = localStorage.getItem("RideSuraksha_filed_claims");
         const existing: FiledSandboxClaim[] = existingRaw ? JSON.parse(existingRaw) : [];
-        const duplicate = existing.find(
+        const duplicateIdx = existing.findIndex(
           (item) =>
             item.id === recordId ||
             (claimData.sourceTriggerId && item.sourceTriggerId === claimData.sourceTriggerId)
         );
-        if (!duplicate) {
+        if (duplicateIdx === -1) {
           existing.unshift(newClaim);
           localStorage.setItem("RideSuraksha_filed_claims", JSON.stringify(existing.slice(0, 25)));
+        } else {
+          const duplicate = existing[duplicateIdx];
+          persistedId = duplicate.id;
+          if (duplicate.fraudOutcome === "NOT_EVALUATED" && fraudOutcome !== "NOT_EVALUATED") {
+            existing[duplicateIdx] = { ...duplicate, fraudOutcome };
+            localStorage.setItem("RideSuraksha_filed_claims", JSON.stringify(existing));
+            persistedOutcome = fraudOutcome;
+          } else {
+            persistedOutcome = duplicate.fraudOutcome;
+          }
         }
       } catch {
         return {
@@ -216,16 +229,16 @@ export class DashboardAPI {
     }
 
     const message =
-      fraudOutcome === "NOT_EVALUATED"
+      persistedOutcome === "NOT_EVALUATED"
         ? "Sandbox claim recorded locally. Oracle fraud evaluation unavailable. No real money disbursed."
-        : `Sandbox claim evaluated (${fraudOutcome}) and recorded locally. No real money disbursed.`;
+        : `Sandbox claim evaluated (${persistedOutcome}) and recorded locally. No real money disbursed.`;
 
     return {
       success: true,
       message,
       simulated: true,
-      fraudOutcome,
-      recordId,
+      fraudOutcome: persistedOutcome,
+      recordId: persistedId,
     };
   }
 

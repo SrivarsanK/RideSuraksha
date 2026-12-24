@@ -1,5 +1,6 @@
-import { internalMutation } from "./_generated/server";
+import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
+import type { Id } from "./_generated/dataModel";
 
 const LEGACY_USER_FIELDS = [
   "aadhar",
@@ -10,41 +11,78 @@ const LEGACY_USER_FIELDS = [
   "selfieStorageId",
 ] as const;
 
+const LEGACY_STORAGE_FIELDS = ["pancardStorageId", "selfieStorageId"] as const;
+
 /**
- * Staged pre-deploy migration for existing Convex deployments:
- * Removes deprecated raw-KYC/legacy onboarding fields from existing `users` documents
- * and deletes orphaned legacy storage files before pushing the tightened schema.
+ * Cursor-paginated pre-deploy cleanup migration for existing Convex deployments.
  *
- * Run via: `npx convex run migrations:stripLegacyUserFields`
+ * See `docs/CONVEX-STAGED-MIGRATION.md` for the exact two-stage deployment sequence
+ * (Stage 1: deploy compatible schema + this migration; Stage 2: paginate until `isDone === true`
+ * and `verifyLegacyCleanupComplete` returns `remainingLegacyUsers === 0`; Stage 3: push tightened schema).
+ *
+ * Storage deletion policy:
+ * Each `pancardStorageId` / `selfieStorageId` is verified against `_storage` (`ctx.db.system.get`).
+ * If the file exists, `ctx.storage.delete` is awaited; if deletion fails unexpectedly, we retain
+ * the user's storage reference intact and skip patching that user (`failedUserIds`) so no storage
+ * object reference is ever discarded without verified deletion.
  */
 export const stripLegacyUserFields = internalMutation({
   args: {
     batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 500);
-    const users = await ctx.db.query("users").take(limit);
+    const page = await ctx.db.query("users").paginate({
+      numItems: limit,
+      cursor: args.cursor ?? null,
+    });
+
     let cleaned = 0;
     let filesDeleted = 0;
+    const failedUserIds: string[] = [];
 
-    for (const user of users) {
+    for (const user of page.page) {
       const record = user as Record<string, unknown>;
       const patch: Record<string, undefined> = {};
       let dirty = false;
+      let storageDeleteFailed = false;
 
-      for (const field of LEGACY_USER_FIELDS) {
-        if (field in record && record[field] !== undefined) {
-          if (
-            (field === "pancardStorageId" || field === "selfieStorageId") &&
-            typeof record[field] === "string"
-          ) {
+      for (const field of LEGACY_STORAGE_FIELDS) {
+        const storageVal = record[field];
+        if (typeof storageVal === "string" && storageVal.length > 0) {
+          const storageId = storageVal as Id<"_storage">;
+          const meta = await ctx.db.system.get(storageId);
+          if (meta !== null) {
             try {
-              await ctx.storage.delete(record[field] as never);
+              await ctx.storage.delete(storageId);
               filesDeleted += 1;
             } catch {
-              // Ignore already-deleted storage objects
+              // Retain the reference and skip patching this user so the file can be retried safely.
+              storageDeleteFailed = true;
+              break;
             }
           }
+          patch[field] = undefined;
+          dirty = true;
+        } else if (field in record && storageVal !== undefined) {
+          patch[field] = undefined;
+          dirty = true;
+        }
+      }
+
+      if (storageDeleteFailed) {
+        failedUserIds.push(String(user._id));
+        continue;
+      }
+
+      for (const field of LEGACY_USER_FIELDS) {
+        if (
+          field !== "pancardStorageId" &&
+          field !== "selfieStorageId" &&
+          field in record &&
+          record[field] !== undefined
+        ) {
           patch[field] = undefined;
           dirty = true;
         }
@@ -56,27 +94,78 @@ export const stripLegacyUserFields = internalMutation({
       }
     }
 
-    return { inspected: users.length, cleaned, filesDeleted };
+    return {
+      inspected: page.page.length,
+      cleaned,
+      filesDeleted,
+      failedUserIds,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
   },
 });
 
 /**
- * Backfills `tier` on pre-existing `zones` documents that predate the Red/Orange/Green taxonomy.
+ * Verifies full-table completion of `stripLegacyUserFields` before tightening the Convex schema.
+ */
+export const verifyLegacyCleanupComplete = internalQuery({
+  args: {
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const limit = Math.min(Math.max(args.batchSize ?? 200, 1), 500);
+    const page = await ctx.db.query("users").paginate({
+      numItems: limit,
+      cursor: args.cursor ?? null,
+    });
+
+    let remainingLegacyUsers = 0;
+    for (const user of page.page) {
+      const record = user as Record<string, unknown>;
+      if (LEGACY_USER_FIELDS.some((field) => field in record && record[field] !== undefined)) {
+        remainingLegacyUsers += 1;
+      }
+    }
+
+    return {
+      inspected: page.page.length,
+      remainingLegacyUsers,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+/**
+ * Cursor-paginated backfill for `zones.tier` on pre-existing zone documents.
  */
 export const backfillZoneTiers = internalMutation({
   args: {
     defaultTier: v.optional(v.string()),
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
   },
   handler: async (ctx, args) => {
     const fallbackTier = args.defaultTier ?? "ORANGE";
-    const zones = await ctx.db.query("zones").collect();
+    const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 500);
+    const page = await ctx.db.query("zones").paginate({
+      numItems: limit,
+      cursor: args.cursor ?? null,
+    });
+
     let updated = 0;
-    for (const zone of zones) {
+    for (const zone of page.page) {
       if (!zone.tier) {
         await ctx.db.patch(zone._id, { tier: fallbackTier });
         updated += 1;
       }
     }
-    return { inspected: zones.length, updated };
+    return {
+      inspected: page.page.length,
+      updated,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
   },
 });

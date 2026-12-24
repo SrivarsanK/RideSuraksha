@@ -7,21 +7,73 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { TriggerService, TriggerEvent } from "@/lib/api";
+import { TriggerService, TriggerEvent, type FiledSandboxClaim } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { motion, AnimatePresence } from "framer-motion";
 import anime from "animejs";
 
+interface HistoryLedgerEntry {
+  id: string;
+  triggerType: TriggerEvent["triggerType"];
+  zoneId: string;
+  timestamp: string | Date;
+  amount: number;
+  isLocalFiling: boolean;
+  statusLabel: string;
+  isPositiveStatus: boolean;
+}
+
+function escapeCsvCell(value: string | number): string {
+  const str = String(value);
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe;
+}
+
+function escapeHtml(value: string | number): string {
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
 export default function PayoutHistoryPage() {
   const [loading, setLoading] = useState(true);
-  const [events, setEvents] = useState<TriggerEvent[]>([]);
+  const [events, setEvents] = useState<HistoryLedgerEntry[]>([]);
   const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
     const fetchHistory = async () => {
       setLoading(true);
-      const data = await TriggerService.getTriggers(50);
-      setEvents(data);
+      const [remoteTriggers, filedClaims] = await Promise.all([
+        TriggerService.getTriggers(50),
+        Promise.resolve(TriggerService.getFiledSandboxClaims()),
+      ]);
+
+      const localRows: HistoryLedgerEntry[] = filedClaims.map((c: FiledSandboxClaim) => ({
+        id: c.id,
+        triggerType: c.type,
+        zoneId: c.zone,
+        timestamp: c.timestamp,
+        amount: c.amount,
+        isLocalFiling: true,
+        statusLabel: `Sandbox Filing (${c.fraudOutcome})`,
+        isPositiveStatus: c.fraudOutcome === "APPROVED",
+      }));
+
+      const remoteRows: HistoryLedgerEntry[] = remoteTriggers.map((e, idx) => ({
+        id: e.id || `EVT-${idx + 1}`,
+        triggerType: e.triggerType,
+        zoneId: e.metadata?.zoneName || e.zoneId,
+        timestamp: e.timestamp,
+        amount: e.metadata?.payoutAmount || 0,
+        isLocalFiling: false,
+        statusLabel: e.status === "ACTIVE" ? "Oracle Trigger Active" : "Oracle Watch / Resolved",
+        isPositiveStatus: e.status === "ACTIVE",
+      }));
+
+      setEvents([...localRows, ...remoteRows]);
       setLoading(false);
     };
     fetchHistory();
@@ -53,7 +105,7 @@ export default function PayoutHistoryPage() {
     }, '-=600');
   }, []);
 
-  const totalProtected = events.reduce((sum, event) => sum + (event.metadata?.payoutAmount || 0), 0);
+  const totalProtected = events.reduce((sum, event) => sum + (event.amount || 0), 0);
   const filteredEvents = events.filter(e => 
     (e.zoneId || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
     (e.triggerType || "").toLowerCase().includes(searchQuery.toLowerCase())
@@ -68,11 +120,12 @@ export default function PayoutHistoryPage() {
 
   const getTriggerLabel = (type: string) => {
     switch (type) {
-      case 'RAINFALL': return "Heavy Rain Payout";
-      case 'AQI': return "Air Quality Payout";
-      case 'HEAT_INDEX': return "Heat Index Payout";
-      case 'FLOOD': return "Flood Alert Payout";
-      default: return "System Payout";
+      case 'RAINFALL': return "Heavy Rain Event";
+      case 'AQI': return "Air Quality Event";
+      case 'HEAT_INDEX': return "Heat Index Event";
+      case 'FLOOD': return "Flood Alert Event";
+      case 'CIVIL_DISRUPTION': return "Civil Disruption Event";
+      default: return "Parametric Event";
     }
   };
 
@@ -80,23 +133,23 @@ export default function PayoutHistoryPage() {
 
   const handleDownload = (format: 'pdf' | 'csv') => {
     const timestamp = new Date().toISOString().split('T')[0];
-    const fileName = `RideSuraksha_Statement_${timestamp}`;
+    const fileName = `RideSuraksha_Sandbox_Ledger_${timestamp}`;
 
     if (format === 'csv') {
-      // Generate CSV
-      const headers = ["ID", "Type", "Zone", "Status", "Amount", "Timestamp"];
-      const rows = events.map((e, idx) => [
-        `#00${idx + 1}`,
-        e.triggerType,
-        e.zoneId,
-        e.status,
-        e.metadata?.payoutAmount || 0,
-        new Date(e.timestamp).toLocaleString()
+      const headers = ["ID", "Source", "Type", "Zone", "Status", "Simulated Amount INR", "Timestamp"];
+      const rows = events.map((e) => [
+        escapeCsvCell(e.id),
+        escapeCsvCell(e.isLocalFiling ? "Sandbox Filing (Local)" : "Oracle Telemetry"),
+        escapeCsvCell(e.triggerType),
+        escapeCsvCell(e.zoneId),
+        escapeCsvCell(e.statusLabel),
+        escapeCsvCell(e.amount),
+        escapeCsvCell(new Date(e.timestamp).toISOString()),
       ]);
 
       const csvContent = [
         headers.join(","),
-        ...rows.map(r => r.join(","))
+        ...rows.map((r) => r.join(",")),
       ].join("\n");
 
       const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -107,8 +160,8 @@ export default function PayoutHistoryPage() {
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      URL.revokeObjectURL(url);
     } else {
-      // Professional PDF/Print Report Generation
       const reportWindow = window.open('', '_blank');
       if (!reportWindow) return;
 
@@ -116,10 +169,9 @@ export default function PayoutHistoryPage() {
         <!DOCTYPE html>
         <html>
           <head>
-            <title>RideSuraksha - Payout Audit Report</title>
+            <title>RideSuraksha - IRDAI Sandbox Ledger</title>
             <style>
-              @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap');
-              body { font-family: 'Inter', sans-serif; padding: 40px; color: #111; line-height: 1.6; }
+              body { font-family: system-ui, -apple-system, sans-serif; padding: 40px; color: #111; line-height: 1.6; }
               .header { border-bottom: 2px solid #ff4625; padding-bottom: 20px; margin-bottom: 30px; display: flex; justify-content: space-between; align-items: flex-end; }
               .logo { font-size: 24px; font-weight: 900; letter-spacing: -1px; text-transform: uppercase; }
               .logo span { color: #ff4625; }
@@ -132,34 +184,32 @@ export default function PayoutHistoryPage() {
               table { width: 100%; border-collapse: collapse; margin-top: 20px; }
               th { text-align: left; background: #f4f4f4; padding: 12px; font-size: 11px; text-transform: uppercase; border-bottom: 2px solid #eee; }
               td { padding: 12px; font-size: 12px; border-bottom: 1px solid #eee; }
-              .status { font-weight: 700; font-size: 10px; text-transform: uppercase; padding: 4px 8px; border-radius: 4px; }
-              .status-active { background: #e6f7ef; color: #10b981; }
+              .status { font-weight: 700; font-size: 10px; text-transform: uppercase; padding: 4px 8px; border-radius: 4px; background: #fef3c7; color: #92400e; }
               .amount { font-weight: 700; color: #ff4625; }
               .footer { margin-top: 50px; font-size: 10px; color: #999; text-align: center; border-top: 1px solid #eee; padding-top: 20px; }
-              @media print { .no-print { display: none; } }
             </style>
           </head>
           <body>
             <div class="header">
               <div class="logo">RIDE<span>SURAKSHA</span></div>
               <div class="title">
-                <h1>Payout Audit Statement</h1>
-                <div style="font-size: 10px; color: #999;">Generated on ${new Date().toLocaleString()}</div>
+                <h1>IRDAI Sandbox Ledger (No Real Disbursements)</h1>
+                <div style="font-size: 10px; color: #999;">Generated on ${escapeHtml(new Date().toISOString())}</div>
               </div>
             </div>
 
             <div class="summary">
               <div class="stat-card">
-                <div class="stat-label">Total Settlements</div>
-                <div class="stat-value">₹${totalProtected.toLocaleString()}</div>
+                <div class="stat-label">Simulated Preview Total</div>
+                <div class="stat-value">₹${escapeHtml(totalProtected.toLocaleString())}</div>
               </div>
               <div class="stat-card">
-                <div class="stat-label">Event Count</div>
+                <div class="stat-label">Recorded Entries</div>
                 <div class="stat-value">${events.length}</div>
               </div>
               <div class="stat-card">
                 <div class="stat-label">Coverage Zones</div>
-                <div class="stat-value">24 Active</div>
+                <div class="stat-value">62 Chennai Corridors</div>
               </div>
             </div>
 
@@ -167,37 +217,36 @@ export default function PayoutHistoryPage() {
               <thead>
                 <tr>
                   <th>Ref ID</th>
+                  <th>Source</th>
                   <th>Description</th>
-                  <th>Location</th>
+                  <th>Zone</th>
                   <th>Timestamp</th>
                   <th>Status</th>
-                  <th>Amount</th>
+                  <th>Simulated Amount</th>
                 </tr>
               </thead>
               <tbody>
-                ${events.map((e, idx) => `
+                ${events.map((e) => `
                   <tr>
-                    <td>#00${idx + 1}</td>
-                    <td>${getTriggerLabel(e.triggerType)}</td>
-                    <td>${e.zoneId}</td>
-                    <td>${new Date(e.timestamp).toLocaleDateString()}</td>
-                    <td><span class="status ${e.status === 'ACTIVE' ? 'status-active' : ''}">${e.status === 'ACTIVE' ? 'Settled' : 'Expired'}</span></td>
-                    <td class="amount">₹${e.metadata?.payoutAmount || 0}</td>
+                    <td>${escapeHtml(e.id)}</td>
+                    <td>${escapeHtml(e.isLocalFiling ? 'Sandbox Filing' : 'Oracle Event')}</td>
+                    <td>${escapeHtml(getTriggerLabel(e.triggerType))}</td>
+                    <td>${escapeHtml(e.zoneId)}</td>
+                    <td>${escapeHtml(new Date(e.timestamp).toISOString())}</td>
+                    <td><span class="status">${escapeHtml(e.statusLabel)}</span></td>
+                    <td class="amount">₹${escapeHtml(e.amount)}</td>
                   </tr>
                 `).join('')}
               </tbody>
             </table>
 
             <div class="footer">
-              This is a computationally verified audit document. For support, contact support@ridesuraksha.io
-              <br/>© 2026 RideSuraksha Parametric Insurance Platform
+              IRDAI Regulatory Sandbox simulation statement. Local sandbox filings and oracle previews do not represent real-money insurance settlements.
             </div>
 
             <script>
               window.onload = () => {
                 window.print();
-                // Optionally close the window after printing
-                // window.onafterprint = () => window.close();
               };
             </script>
           </body>
@@ -390,12 +439,18 @@ export default function PayoutHistoryPage() {
                    </div>
 
                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 mb-8">
-                      <Badge className={`border-none font-black uppercase text-[10px] tracking-[0.3em] px-6 py-2 rounded-full ${
-                        event.status === 'ACTIVE' 
-                          ? 'bg-emerald-500/10 text-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.1)]' 
-                          : 'bg-white/10 text-white/40'
+                      <Badge className={`border-none font-black uppercase text-[10px] tracking-[0.2em] px-6 py-2 rounded-full ${
+                        event.isLocalFiling
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : event.isPositiveStatus
+                            ? 'bg-emerald-500/10 text-emerald-500 shadow-[0_0_20px_rgba(16,185,129,0.1)]'
+                            : 'bg-white/10 text-white/40'
                       }`}>
-                        <Translate text={event.status === 'ACTIVE' ? "Settled Automatically" : "Event Expired"} />
+                        {event.isLocalFiling ? (
+                          <Translate text="claims.sandboxFilingBadge" />
+                        ) : (
+                          event.statusLabel
+                        )}
                       </Badge>
                       <span className="text-[11px] font-black text-white/30 uppercase tracking-[0.2em] italic">
                         {formatDate(event.timestamp)}
@@ -411,14 +466,14 @@ export default function PayoutHistoryPage() {
                            <div className="flex items-center gap-2 text-white/40">
                               <MapPin className="w-3.5 h-3.5" />
                               <p className="text-xs font-black uppercase tracking-widest leading-none pt-0.5">
-                                 <Translate text={event.zoneId} />
+                                 {event.zoneId}
                               </p>
                            </div>
                            <div className="w-1.5 h-1.5 rounded-full bg-white/10" />
                            <div className="flex items-center gap-2 text-primary/60">
                               <ShieldCheck className="w-3.5 h-3.5" />
                               <p className="text-[10px] font-black uppercase tracking-widest leading-none pt-0.5">
-                                 <Translate text="Contract Verified" />
+                                 {event.statusLabel}
                               </p>
                            </div>
                         </div>
@@ -426,7 +481,7 @@ export default function PayoutHistoryPage() {
                       
                       <div className="flex items-baseline gap-2 group-hover/item:scale-110 transition-transform duration-500">
                          <span className="text-3xl font-display font-black text-primary leading-none">₹</span>
-                         <span className="text-7xl font-display font-black text-white tracking-tighter leading-none">{event.metadata?.payoutAmount || 0}</span>
+                         <span className="text-7xl font-display font-black text-white tracking-tighter leading-none">{event.amount}</span>
                       </div>
                    </div>
                 </motion.div>

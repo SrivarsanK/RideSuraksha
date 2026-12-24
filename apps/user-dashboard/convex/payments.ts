@@ -1,5 +1,5 @@
 import { v } from "convex/values";
-import { mutation, query } from "./_generated/server";
+import { internalMutation, query } from "./_generated/server";
 
 export const getSandboxPayout = query({
   args: { idempotencyKey: v.string() },
@@ -33,17 +33,20 @@ export const listUserSandboxPayouts = query({
   },
 });
 
-export const recordSandboxPayout = mutation({
+/**
+ * Privileged internal mutation: simulated sandbox credits may only be written by
+ * the designated Oracle / insurer authority (never directly by arbitrary signed-in workers).
+ * Enforces full business identity on idempotent replays.
+ */
+export const recordSandboxPayout = internalMutation({
   args: {
+    userId: v.string(),
     amountInr: v.number(),
     idempotencyKey: v.string(),
     zoneId: v.string(),
     triggerType: v.string(),
   },
   handler: async (ctx, args) => {
-    const identity = await ctx.auth.getUserIdentity();
-    if (!identity) throw new Error("Not authenticated");
-
     const existing = await ctx.db
       .query("sandboxPayouts")
       .withIndex("by_idempotencyKey", (q) =>
@@ -52,15 +55,22 @@ export const recordSandboxPayout = mutation({
       .unique();
 
     if (existing) {
-      if (existing.userId !== identity.subject) {
-        throw new Error("Idempotency key belongs to another account");
+      if (
+        existing.userId !== args.userId ||
+        existing.amountInr !== args.amountInr ||
+        existing.zoneId !== args.zoneId ||
+        existing.triggerType !== args.triggerType
+      ) {
+        throw new Error(
+          "Idempotency key is already bound to a different sandbox payout payload"
+        );
       }
       return existing._id;
     }
 
     const now = Date.now();
     return await ctx.db.insert("sandboxPayouts", {
-      userId: identity.subject,
+      userId: args.userId,
       amountInr: args.amountInr,
       status: "SIMULATED_CREDITED",
       idempotencyKey: args.idempotencyKey,
