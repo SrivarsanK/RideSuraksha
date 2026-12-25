@@ -907,3 +907,117 @@ async fn forecasts_cover_all_62_zones_and_trigger_gauges_reflect_current_reading
     let forecasts = response_json(fc_resp).await;
     assert_eq!(forecasts.as_array().expect("forecasts").len(), 62);
 }
+
+#[tokio::test]
+async fn health_separates_public_liveness_from_fenced_control_ledger() {
+    use std::io::Write as _;
+
+    let signer = TestRsaSigner::generate();
+    let admin_jwt = signer.sign("user_admin_health", Some("ADMIN"), 600);
+    let temp_dir = std::env::temp_dir().join(format!("ridesuraksha-health-{}", Uuid::new_v4()));
+
+    let state = build_test_state(Some(&signer), 120, Some(temp_dir.clone()));
+    let app = build_router(state.clone());
+
+    // Initially both /health and /health/control return 200 OK
+    let r_ctrl_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health/control")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_ctrl_ok.status(), StatusCode::OK);
+    assert_eq!(response_json(r_ctrl_ok).await["ledger_healthy"], true);
+
+    // Commit one valid record so journal.jsonl exists, then inject an unapplied complete record
+    let r_pause1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/v1/zones/CH-RED-01/pause")
+                .header("authorization", format!("Bearer {admin_jwt}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_pause1.status(), StatusCode::OK);
+
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(temp_dir.join("journal.jsonl"))
+            .expect("open journal");
+        let stray = json!({
+            "kind": "zone_pause",
+            "zone_id": "CH-GRN-01",
+            "paused": true
+        });
+        writeln!(f, "{stray}").expect("write stray");
+        f.sync_all().expect("sync");
+    }
+
+    // Next control write detects unapplied complete record -> latches write fence and returns 503
+    let r_pause2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/v1/zones/CH-ORG-01/pause")
+                .header("authorization", format!("Bearer {admin_jwt}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_pause2.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+    // /health MUST stay HTTP 200 (public reads unaffected) while exposing ledger_healthy=false
+    let r_pub_health = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_pub_health.status(), StatusCode::OK);
+    let pub_json = response_json(r_pub_health).await;
+    assert_eq!(pub_json["status"], "degraded_control_ledger");
+    assert_eq!(pub_json["ledger_healthy"], false);
+
+    // /health/control MUST report HTTP 503 fenced for control-plane alerting
+    let r_ctrl_fenced = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health/control")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_ctrl_fenced.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response_json(r_ctrl_fenced).await["status"], "fenced");
+
+    // Public read endpoints remain available (HTTP 200)
+    let r_zones = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/zones")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(r_zones.status(), StatusCode::OK);
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

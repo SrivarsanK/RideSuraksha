@@ -196,8 +196,20 @@ describe('Bilingual EN/TA companion integrity', () => {
       store.set('RideSuraksha_filed_claims', JSON.stringify([{ id: 'OLD-1' }]));
       expect(TriggerService.hasLegacyOriginClaims()).toBe(true);
       expect(TriggerService.getFiledSandboxClaims('user_worker_2')).toHaveLength(0);
-      TriggerService.clearLegacyOriginClaims();
+      expect(TriggerService.clearLegacyOriginClaims()).toBe(true);
       expect(TriggerService.hasLegacyOriginClaims()).toBe(false);
+      // Worker-scoped receipts for worker_1 remain intact after legacy cleanup
+      expect(TriggerService.getFiledSandboxClaimById('SBX-ORIG', 'user_worker_1')?.amount).toBe(800);
+
+      // Failed deletion reports false rather than silently claiming success
+      store.set('RideSuraksha_filed_claims', JSON.stringify([{ id: 'OLD-2' }]));
+      const origRemove = globalThis.localStorage.removeItem;
+      globalThis.localStorage.removeItem = () => {
+        throw new Error('Quota / blocked storage');
+      };
+      expect(TriggerService.clearLegacyOriginClaims()).toBe(false);
+      expect(TriggerService.hasLegacyOriginClaims()).toBe(true);
+      globalThis.localStorage.removeItem = origRemove;
     } finally {
       Object.defineProperty(globalThis, 'window', {
         value: prevWindow,

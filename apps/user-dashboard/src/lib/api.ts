@@ -148,12 +148,13 @@ export class TriggerService {
     }
   }
 
-  static clearLegacyOriginClaims(): void {
-    if (typeof window === 'undefined') return;
+  static clearLegacyOriginClaims(): boolean {
+    if (typeof window === 'undefined') return false;
     try {
       localStorage.removeItem('RideSuraksha_filed_claims');
+      return localStorage.getItem('RideSuraksha_filed_claims') === null;
     } catch {
-      // ignore storage restrictions
+      return false;
     }
   }
 

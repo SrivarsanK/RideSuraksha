@@ -53,6 +53,7 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         // Public read-only endpoints (rate limited, keyless Open-Meteo telemetry)
         .route("/health", get(health_handler))
+        .route("/health/control", get(control_health_handler))
         .route("/api/v1/zones", get(list_zones_handler))
         .route("/api/v1/zones/{id}", get(get_zone_handler))
         .route("/api/v1/triggers", get(list_triggers_handler))
@@ -125,15 +126,17 @@ struct HealthResponse {
 async fn health_handler(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
     let store = state.store.read().await;
     let ledger_healthy = state.ledger.is_healthy();
-    let status_code = if ledger_healthy {
-        StatusCode::OK
-    } else {
-        StatusCode::SERVICE_UNAVAILABLE
-    };
+    // Always return HTTP 200 on /health so ingress health checks never withdraw live public
+    // read/SSE weather telemetry when the protected control journal is fenced. Operators and
+    // alerts should monitor /health/control (HTTP 503 when fenced) for control-plane readiness.
     (
-        status_code,
+        StatusCode::OK,
         Json(HealthResponse {
-            status: if ledger_healthy { "ok" } else { "degraded" },
+            status: if ledger_healthy {
+                "ok"
+            } else {
+                "degraded_control_ledger"
+            },
             service: "ridesuraksha-oracle",
             version: env!("CARGO_PKG_VERSION"),
             uptime_secs: state.started_at.elapsed().as_secs(),
@@ -146,6 +149,34 @@ async fn health_handler(State(state): State<AppState>) -> (StatusCode, Json<Heal
             ledger_healthy,
             journal_bytes: state.ledger.journal_bytes(),
             disclaimer: "B2B Parametric Risk-Map & IRDAI Regulatory Sandbox Simulator. Not an IRDAI-licensed retail insurer.",
+        }),
+    )
+}
+
+#[derive(Serialize)]
+struct ControlHealthResponse {
+    status: &'static str,
+    persistent_ledger: bool,
+    ledger_healthy: bool,
+    journal_bytes: u64,
+}
+
+async fn control_health_handler(
+    State(state): State<AppState>,
+) -> (StatusCode, Json<ControlHealthResponse>) {
+    let ledger_healthy = state.ledger.is_healthy();
+    let status_code = if ledger_healthy {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status_code,
+        Json(ControlHealthResponse {
+            status: if ledger_healthy { "ok" } else { "fenced" },
+            persistent_ledger: state.ledger.is_persistent(),
+            ledger_healthy,
+            journal_bytes: state.ledger.journal_bytes(),
         }),
     )
 }

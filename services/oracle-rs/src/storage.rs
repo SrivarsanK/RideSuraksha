@@ -448,9 +448,11 @@ fn migrate_legacy_ledger_files(dir: &Path, journal_path: &Path) -> Result<(), St
             && verify_migration_provenance(&manifest_path, journal_path, &legacy_paths).is_ok()
         {
             archive_legacy_files(dir, &legacy_paths)?;
+            sync_dir(dir)?;
             let _ = fs::remove_file(&manifest_path);
             let _ = fs::remove_file(&manifest_tmp);
             let _ = fs::remove_file(&journal_tmp);
+            sync_dir(dir)?;
             info!(
                 dir = %dir.display(),
                 archived_files = legacy_paths.len(),
@@ -598,6 +600,7 @@ fn migrate_legacy_ledger_files(dir: &Path, journal_path: &Path) -> Result<(), St
             manifest_path.display()
         )
     })?;
+    sync_dir(dir)?;
 
     fs::rename(&journal_tmp, journal_path).map_err(|e| {
         format!(
@@ -606,15 +609,35 @@ fn migrate_legacy_ledger_files(dir: &Path, journal_path: &Path) -> Result<(), St
             journal_path.display()
         )
     })?;
+    sync_dir(dir)?;
 
     archive_legacy_files(dir, &legacy_paths)?;
+    sync_dir(dir)?;
     let _ = fs::remove_file(&manifest_path);
+    sync_dir(dir)?;
 
     info!(
         dir = %dir.display(),
         migrated_records = migrated.len(),
         "Migrated legacy three-file ledger into atomic journal.jsonl"
     );
+    Ok(())
+}
+
+/// Flushes directory metadata after dependent rename/unlink steps on Unix filesystems.
+fn sync_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let dir_handle = File::open(dir)
+            .map_err(|e| format!("failed to open directory {} for sync: {e}", dir.display()))?;
+        dir_handle
+            .sync_all()
+            .map_err(|e| format!("failed to fsync directory {}: {e}", dir.display()))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
     Ok(())
 }
 

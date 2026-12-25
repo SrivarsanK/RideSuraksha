@@ -75,6 +75,7 @@ export default function PayoutHistoryPage() {
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState<HistoryLedgerEntry[]>([]);
   const [hasLegacyClaims, setHasLegacyClaims] = useState(false);
+  const [legacyClearError, setLegacyClearError] = useState(false);
   const [searchQuery] = useState("");
 
   useEffect(() => {
@@ -429,13 +430,23 @@ export default function PayoutHistoryPage() {
                <p className="text-xs text-white/70 leading-relaxed">
                  <Translate text="history.legacyCutoverBody" />
                </p>
+               {legacyClearError && (
+                 <p role="alert" className="text-xs font-bold text-rose-300 pt-1">
+                   <Translate text="history.legacyCutoverClearError" />
+                 </p>
+               )}
              </div>
              <Button
                type="button"
                variant="outline"
                onClick={() => {
-                 TriggerService.clearLegacyOriginClaims();
-                 setHasLegacyClaims(false);
+                 const cleared = TriggerService.clearLegacyOriginClaims();
+                 if (cleared) {
+                   setHasLegacyClaims(false);
+                   setLegacyClearError(false);
+                 } else {
+                   setLegacyClearError(true);
+                 }
                }}
                className="shrink-0 rounded-2xl border-amber-400/30 text-amber-200 hover:bg-amber-500/20 text-[10px] font-black uppercase tracking-widest"
              >

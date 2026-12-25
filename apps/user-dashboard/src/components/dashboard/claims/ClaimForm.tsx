@@ -52,13 +52,14 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
   const typeParam = searchParams.get('type');
   const titleParam = searchParams.get('title');
   const triggerTypeParam = searchParams.get('triggerType');
+  const boundTriggerId = searchParams.get('triggerId') || '';
+  const hasBoundTrigger = boundTriggerId.length > 0;
   const initialClaimType =
     typeParam && claimTypes.includes(typeParam) ? typeParam : claimTypes[0];
 
   const [video, setVideo] = useState<File | null>(null);
   const [reason, setReason] = useState("");
   const [claimType, setClaimType] = useState(initialClaimType);
-  const [categoryChanged, setCategoryChanged] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSuccess] = useState(false);
@@ -83,15 +84,16 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
 
     try {
       const amount = Number((searchParams.get('amount') || '500').replace(/[^\d.]/g, '')) || 500;
-      const triggerId = categoryChanged ? '' : (searchParams.get('triggerId') || '');
+      const triggerId = boundTriggerId;
       const zone = searchParams.get('zone') || 'CH-ORG-01';
-      // Preserve explicit triggerType (including HEAT_INDEX/FLOOD) while category matches
-      // the pre-selected trigger; switch to the user's selected category if changed.
+      // When bound to an Oracle trigger occurrence, keep triggerId, explicit triggerType
+      // (including HEAT_INDEX/FLOOD), and title locked together for idempotent deduplication.
+      // For standalone manual filings without triggerId, derive triggerType from the selected button.
       const triggerType = resolveTriggerType(
-        categoryChanged ? null : triggerTypeParam,
+        hasBoundTrigger ? triggerTypeParam : null,
         claimType
       );
-      const effectiveTitle = categoryChanged ? claimType : (titleParam || claimType);
+      const effectiveTitle = hasBoundTrigger ? (titleParam || claimType) : claimType;
       const claimId = `SBX-${Date.now().toString(36).toUpperCase()}`;
 
       // Keep worker free-text explanation out of the navigation URL; hand off transiently
@@ -243,21 +245,25 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
           {/* Claim Type */}
           <div className="space-y-4">
             <Label className="text-[10px] font-black uppercase tracking-[0.2em] text-primary italic">
-              <Translate text={`Selected: ${categoryChanged ? claimType : (titleParam || claimType)}`} />
+              <Translate text={`Selected: ${hasBoundTrigger ? (titleParam || claimType) : claimType}`} />
             </Label>
             <div className="flex flex-wrap gap-3">
               {claimTypes.map((type) => (
                 <button
                   key={type}
                   type="button"
+                  disabled={hasBoundTrigger}
                   onClick={() => {
-                    setClaimType(type);
-                    setCategoryChanged(type !== initialClaimType);
+                    if (!hasBoundTrigger) {
+                      setClaimType(type);
+                    }
                   }}
                   className={`px-7 py-3.5 rounded-full text-[9px] font-black uppercase tracking-widest transition-all border ${
                     claimType === type 
                       ? "bg-primary text-white border-primary shadow-[0_8px_24px_-6px_rgba(249,115,22,0.4)] scale-[1.03]" 
-                      : "bg-white/[0.03] text-white/30 border-white/[0.06] hover:bg-white/[0.06] hover:text-white/60"
+                      : hasBoundTrigger
+                        ? "bg-white/[0.015] text-white/15 border-white/[0.04] cursor-not-allowed opacity-50"
+                        : "bg-white/[0.03] text-white/30 border-white/[0.06] hover:bg-white/[0.06] hover:text-white/60"
                   }`}
                 >
                   <Translate text={type} />

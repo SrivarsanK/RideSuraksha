@@ -267,6 +267,7 @@
     "statusSandboxPending": "Sandbox Filing (Not Evaluated)",
     "legacyCutoverTitle": "Pre-v1.0 Browser Cache Isolated",
     "legacyCutoverBody": "Older origin-wide local simulation entries are no longer auto-imported into individual worker accounts to protect privacy on shared browsers. No real payouts are affected.",
-    "legacyCutoverClear": "Clear Legacy Cache"
+    "legacyCutoverClear": "Clear Legacy Cache",
+    "legacyCutoverClearError": "Unable to clear legacy browser storage right now. Check browser storage permissions and retry."
   }
 }
