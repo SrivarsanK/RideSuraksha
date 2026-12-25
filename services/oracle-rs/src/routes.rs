@@ -117,24 +117,37 @@ struct HealthResponse {
     sandbox_mode: bool,
     auth_configured: bool,
     persistent_ledger: bool,
+    ledger_healthy: bool,
+    journal_bytes: u64,
     disclaimer: &'static str,
 }
 
-async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
+async fn health_handler(State(state): State<AppState>) -> (StatusCode, Json<HealthResponse>) {
     let store = state.store.read().await;
-    Json(HealthResponse {
-        status: "ok",
-        service: "ridesuraksha-oracle",
-        version: env!("CARGO_PKG_VERSION"),
-        uptime_secs: state.started_at.elapsed().as_secs(),
-        zones_loaded: CHENNAI_ZONES.len(),
-        oracle_source: store.oracle_source.clone(),
-        last_poll_at: store.last_poll_at,
-        sandbox_mode: state.config.sandbox_mode,
-        auth_configured: state.verifier.is_configured(),
-        persistent_ledger: state.ledger.is_persistent(),
-        disclaimer: "B2B Parametric Risk-Map & IRDAI Regulatory Sandbox Simulator. Not an IRDAI-licensed retail insurer.",
-    })
+    let ledger_healthy = state.ledger.is_healthy();
+    let status_code = if ledger_healthy {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status_code,
+        Json(HealthResponse {
+            status: if ledger_healthy { "ok" } else { "degraded" },
+            service: "ridesuraksha-oracle",
+            version: env!("CARGO_PKG_VERSION"),
+            uptime_secs: state.started_at.elapsed().as_secs(),
+            zones_loaded: CHENNAI_ZONES.len(),
+            oracle_source: store.oracle_source.clone(),
+            last_poll_at: store.last_poll_at,
+            sandbox_mode: state.config.sandbox_mode,
+            auth_configured: state.verifier.is_configured(),
+            persistent_ledger: state.ledger.is_persistent(),
+            ledger_healthy,
+            journal_bytes: state.ledger.journal_bytes(),
+            disclaimer: "B2B Parametric Risk-Map & IRDAI Regulatory Sandbox Simulator. Not an IRDAI-licensed retail insurer.",
+        }),
+    )
 }
 
 #[derive(Deserialize)]

@@ -131,6 +131,32 @@ export class TriggerService {
     return this.getFiledSandboxClaims(userId).find((item) => item.id === claimId);
   }
 
+  /**
+   * Detects obsolete pre-v1.0 origin-wide local simulation records (`RideSuraksha_filed_claims`).
+   * These unowned records are intentionally NOT auto-assigned to the signed-in Clerk subject on
+   * shared browsers; callers may surface a cutover notice and let the user clear the legacy key.
+   */
+  static hasLegacyOriginClaims(): boolean {
+    if (typeof window === 'undefined') return false;
+    try {
+      const legacyRaw = localStorage.getItem('RideSuraksha_filed_claims');
+      if (!legacyRaw) return false;
+      const parsed = JSON.parse(legacyRaw);
+      return Array.isArray(parsed) && parsed.length > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  static clearLegacyOriginClaims(): void {
+    if (typeof window === 'undefined') return;
+    try {
+      localStorage.removeItem('RideSuraksha_filed_claims');
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
   static async getZones(): Promise<MonitoredZoneItem[]> {
     try {
       const response = await fetch(`${ORACLE_API_URL}/api/v1/zones`, {

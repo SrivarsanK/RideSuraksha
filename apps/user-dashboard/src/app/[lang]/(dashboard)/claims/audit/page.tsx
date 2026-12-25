@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useState, useEffect, useRef, Suspense } from "react";
 import { motion } from "framer-motion";
 import {
   ShieldCheck,
@@ -153,7 +153,7 @@ function ClaimAuditSession({
   claimIdParam: string | undefined;
 }) {
   const router = useRouter();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
 
   const [initialSession] = useState<InitialAuditSession>(() =>
     resolveInitialAuditSession(claimIdParam, userId)
@@ -161,6 +161,11 @@ function ClaimAuditSession({
 
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [completedSteps, setCompletedSteps] = useState<string[]>([]);
+  const [stepsFinished, setStepsFinished] = useState(
+    () => initialSession.kind !== "submitting"
+  );
+  const [isFinalizing, setIsFinalizing] = useState(false);
+  const finalizationInFlightRef = useRef(false);
   const [auditErrorKey, setAuditErrorKey] = useState<string | null>(null);
   const [completedReceipt, setCompletedReceipt] = useState<FiledSandboxClaim | null>(() =>
     initialSession.kind === "recovered" ? initialSession.receipt : null
@@ -172,7 +177,9 @@ function ClaimAuditSession({
   const pendingDraft = initialSession.kind === "submitting" ? initialSession.draft : null;
 
   const handleFinalize = React.useCallback(async () => {
-    if (!pendingDraft) return;
+    if (!pendingDraft || finalizationInFlightRef.current) return;
+    finalizationInFlightRef.current = true;
+    setIsFinalizing(true);
     try {
       const result = await DashboardAPI.applyForClaim({
         claimId: pendingDraft.claimId,
@@ -185,6 +192,8 @@ function ClaimAuditSession({
       });
       if (!result.success) {
         setAuditErrorKey("claims.auditStorageError");
+        finalizationInFlightRef.current = false;
+        setIsFinalizing(false);
         return;
       }
       // Immediately purge the transient sessionStorage draft (including free-text reason)
@@ -205,13 +214,16 @@ function ClaimAuditSession({
       setReceiptOrigin(result.replayedExisting ? "replayed" : "new");
       await new Promise((resolve) => setTimeout(resolve, 400));
       setCompletedReceipt(result.persistedClaim);
+      setIsFinalizing(false);
     } catch {
       setAuditErrorKey("claims.auditGenericError");
+      finalizationInFlightRef.current = false;
+      setIsFinalizing(false);
     }
   }, [pendingDraft, userId]);
 
   useEffect(() => {
-    if (initialSession.kind !== "submitting" || completedReceipt || auditErrorKey) {
+    if (initialSession.kind !== "submitting" || stepsFinished) {
       return;
     }
     if (currentStepIndex < AUDIT_STEPS.length) {
@@ -219,6 +231,7 @@ function ClaimAuditSession({
       const timer = setTimeout(() => {
         setCompletedSteps((prev) => [...prev, step.id]);
         if (currentStepIndex === AUDIT_STEPS.length - 1) {
+          setStepsFinished(true);
           void handleFinalize();
         } else {
           setCurrentStepIndex((prev) => prev + 1);
@@ -227,7 +240,7 @@ function ClaimAuditSession({
 
       return () => clearTimeout(timer);
     }
-  }, [initialSession.kind, completedReceipt, auditErrorKey, currentStepIndex, handleFinalize]);
+  }, [initialSession.kind, stepsFinished, currentStepIndex, handleFinalize]);
 
   if (initialSession.kind === "missing") {
     return (
@@ -244,14 +257,14 @@ function ClaimAuditSession({
           </p>
           <div className="flex gap-3 pt-2">
             <Button
-              onClick={() => router.push("/claims")}
+              onClick={() => router.push(`/${language}/claims`)}
               className="flex-1 h-12 rounded-2xl bg-primary text-white font-black uppercase text-xs tracking-widest"
             >
               <Translate text="claims.auditStartNewClaim" />
             </Button>
             <Button
               variant="outline"
-              onClick={() => router.push("/dashboard")}
+              onClick={() => router.push(`/${language}/dashboard`)}
               className="flex-1 h-12 rounded-2xl border-white/15 text-white font-black uppercase text-xs tracking-widest"
             >
               <Translate text="claims.auditReturnDashboard" />
@@ -275,6 +288,7 @@ function ClaimAuditSession({
           <p className="text-xs text-rose-200/90 leading-relaxed">{t(auditErrorKey)}</p>
           <div className="flex gap-3 pt-2">
             <Button
+              disabled={isFinalizing}
               onClick={() => {
                 setAuditErrorKey(null);
                 void handleFinalize();
@@ -285,7 +299,7 @@ function ClaimAuditSession({
             </Button>
             <Button
               variant="outline"
-              onClick={() => router.push("/dashboard")}
+              onClick={() => router.push(`/${language}/dashboard`)}
               className="flex-1 h-12 rounded-2xl border-white/15 text-white font-black uppercase text-xs tracking-widest"
             >
               <Translate text="claims.auditReturnDashboard" />
@@ -421,7 +435,7 @@ function ClaimAuditSession({
           </Card>
 
           <Button
-            onClick={() => router.push("/dashboard")}
+            onClick={() => router.push(`/${language}/dashboard`)}
             className="w-full h-20 rounded-[32px] bg-white text-black hover:bg-white/90 font-black uppercase text-[13px] tracking-[0.3em] italic transition-all group overflow-hidden relative"
           >
             <span className="relative z-10 flex items-center justify-center gap-3">

@@ -36,9 +36,11 @@ export default clerkMiddleware(async (auth, req) => {
   }
 
   if (!pathnameHasLocale) {
-    // Detect locale (simplified: default to 'en' for now or check headers)
-    const locale = defaultLocale; 
-    return NextResponse.redirect(new URL(`/${locale}${pathname}`, req.url));
+    // Detect locale (simplified: default to 'en' for now or check headers) and preserve query params (e.g. claimId)
+    const locale = defaultLocale;
+    return NextResponse.redirect(
+      new URL(`/${locale}${pathname}${req.nextUrl.search}`, req.url)
+    );
   }
 
   // 2. Handle Unauthenticated Users

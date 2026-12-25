@@ -35,6 +35,7 @@ describe('Bilingual EN/TA companion integrity', () => {
     expect(enKeys).toContain('history.eventRainfall');
     expect(enKeys).toContain('history.statusOracleActive');
     expect(enKeys).toContain('history.statusSandboxApproved');
+    expect(enKeys).toContain('history.legacyCutoverTitle');
     expect(enKeys).toContain('claims.auditRecoveredTitle');
     expect(enKeys).toContain('claims.auditMissingSessionTitle');
   });
@@ -191,6 +192,12 @@ describe('Bilingual EN/TA companion integrity', () => {
       expect(replay.recordId).toBe('SBX-ORIG');
       expect(replay.persistedClaim.amount).toBe(800);
       expect(replay.persistedClaim.zone).toBe('CH-RED-01');
+      // Legacy origin-wide browser key is detected and cleared without auto-assigning to worker_2
+      store.set('RideSuraksha_filed_claims', JSON.stringify([{ id: 'OLD-1' }]));
+      expect(TriggerService.hasLegacyOriginClaims()).toBe(true);
+      expect(TriggerService.getFiledSandboxClaims('user_worker_2')).toHaveLength(0);
+      TriggerService.clearLegacyOriginClaims();
+      expect(TriggerService.hasLegacyOriginClaims()).toBe(false);
     } finally {
       Object.defineProperty(globalThis, 'window', {
         value: prevWindow,

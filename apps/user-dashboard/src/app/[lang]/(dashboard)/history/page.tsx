@@ -74,6 +74,7 @@ export default function PayoutHistoryPage() {
   const { t } = useLanguage();
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState<HistoryLedgerEntry[]>([]);
+  const [hasLegacyClaims, setHasLegacyClaims] = useState(false);
   const [searchQuery] = useState("");
 
   useEffect(() => {
@@ -86,6 +87,7 @@ export default function PayoutHistoryPage() {
         Promise.resolve(TriggerService.getFiledSandboxClaims(user?.id)),
       ]);
       if (!active) return;
+      setHasLegacyClaims(TriggerService.hasLegacyOriginClaims());
 
       const localRows: HistoryLedgerEntry[] = filedClaims.map((c: FiledSandboxClaim) => ({
         id: c.id,
@@ -418,6 +420,29 @@ export default function PayoutHistoryPage() {
 
       {/* TRANSACTION LIST */}
       <div className="space-y-8 animate-history-item opacity-0">
+         {hasLegacyClaims && (
+           <div className="p-6 rounded-[32px] bg-amber-500/10 border border-amber-500/25 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+             <div className="space-y-1">
+               <p className="text-xs font-black uppercase tracking-widest text-amber-300">
+                 <Translate text="history.legacyCutoverTitle" />
+               </p>
+               <p className="text-xs text-white/70 leading-relaxed">
+                 <Translate text="history.legacyCutoverBody" />
+               </p>
+             </div>
+             <Button
+               type="button"
+               variant="outline"
+               onClick={() => {
+                 TriggerService.clearLegacyOriginClaims();
+                 setHasLegacyClaims(false);
+               }}
+               className="shrink-0 rounded-2xl border-amber-400/30 text-amber-200 hover:bg-amber-500/20 text-[10px] font-black uppercase tracking-widest"
+             >
+               <Translate text="history.legacyCutoverClear" />
+             </Button>
+           </div>
+         )}
          <div className="flex items-center justify-between px-2">
             <h3 className="text-3xl font-display font-black text-white tracking-tight uppercase flex items-center gap-3 leading-none italic">
                <History className="w-7 h-7 text-primary" />

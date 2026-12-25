@@ -48,16 +48,17 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
   const router = useRouter();
   const searchParams = useSearchParams();
   const { user, isLoaded } = useUser();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const typeParam = searchParams.get('type');
   const titleParam = searchParams.get('title');
   const triggerTypeParam = searchParams.get('triggerType');
+  const initialClaimType =
+    typeParam && claimTypes.includes(typeParam) ? typeParam : claimTypes[0];
 
   const [video, setVideo] = useState<File | null>(null);
   const [reason, setReason] = useState("");
-  const [claimType, setClaimType] = useState(
-    typeParam && claimTypes.includes(typeParam) ? typeParam : claimTypes[0]
-  );
+  const [claimType, setClaimType] = useState(initialClaimType);
+  const [categoryChanged, setCategoryChanged] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [isSuccess] = useState(false);
@@ -82,9 +83,15 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
 
     try {
       const amount = Number((searchParams.get('amount') || '500').replace(/[^\d.]/g, '')) || 500;
-      const triggerId = searchParams.get('triggerId') || '';
+      const triggerId = categoryChanged ? '' : (searchParams.get('triggerId') || '');
       const zone = searchParams.get('zone') || 'CH-ORG-01';
-      const triggerType = resolveTriggerType(triggerTypeParam, claimType);
+      // Preserve explicit triggerType (including HEAT_INDEX/FLOOD) while category matches
+      // the pre-selected trigger; switch to the user's selected category if changed.
+      const triggerType = resolveTriggerType(
+        categoryChanged ? null : triggerTypeParam,
+        claimType
+      );
+      const effectiveTitle = categoryChanged ? claimType : (titleParam || claimType);
       const claimId = `SBX-${Date.now().toString(36).toUpperCase()}`;
 
       // Keep worker free-text explanation out of the navigation URL; hand off transiently
@@ -92,7 +99,7 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
       // browser storage blocks the handoff so audit never falls back to default values.
       const pendingPayload = {
         claimId,
-        title: titleParam || claimType,
+        title: effectiveTitle,
         amount,
         zone,
         triggerType,
@@ -112,7 +119,7 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
 
       onSuccess({
         id: claimId,
-        type: titleParam || claimType,
+        type: effectiveTitle,
         reason,
         status: "Pending",
         date: new Date().toLocaleDateString("en-IN"),
@@ -120,8 +127,8 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
         amountRequested: `₹${amount}`,
       });
 
-      // Single persistence owner is /claims/audit (idempotent by claimId/triggerId).
-      router.push(`/claims/audit?claimId=${encodeURIComponent(claimId)}`);
+      // Single persistence owner is /[lang]/claims/audit (idempotent by claimId/triggerId).
+      router.push(`/${language}/claims/audit?claimId=${encodeURIComponent(claimId)}`);
     } catch {
       setSubmitError(t("claims.submitFailedFallback"));
       setIsSubmitting(false);
@@ -236,14 +243,17 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
           {/* Claim Type */}
           <div className="space-y-4">
             <Label className="text-[10px] font-black uppercase tracking-[0.2em] text-primary italic">
-              <Translate text={`Selected: ${titleParam || claimType}`} />
+              <Translate text={`Selected: ${categoryChanged ? claimType : (titleParam || claimType)}`} />
             </Label>
             <div className="flex flex-wrap gap-3">
               {claimTypes.map((type) => (
                 <button
                   key={type}
                   type="button"
-                  onClick={() => setClaimType(type)}
+                  onClick={() => {
+                    setClaimType(type);
+                    setCategoryChanged(type !== initialClaimType);
+                  }}
                   className={`px-7 py-3.5 rounded-full text-[9px] font-black uppercase tracking-widest transition-all border ${
                     claimType === type 
                       ? "bg-primary text-white border-primary shadow-[0_8px_24px_-6px_rgba(249,115,22,0.4)] scale-[1.03]" 

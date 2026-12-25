@@ -258,18 +258,23 @@ impl AppState {
             }
 
             let updated_count = staged_readings.len();
-            let audit = AuditLogEntry::new(
-                "ORACLE_POLL",
-                actor_id,
-                None,
-                format!(
-                    "Ingested Open-Meteo telemetry for {updated_count} zones; {} triggered events",
-                    staged_fired.len()
-                ),
-            );
-            self.ledger
-                .commit_audit(audit)
-                .map_err(|e| format!("failed to persist poll audit entry: {e}"))?;
+            // Decouple automatic background Open-Meteo polling from the protected control journal
+            // so finite disk capacity or journal fencing never interrupts live weather/trigger feeds.
+            // Explicit authenticated operator polls (`actor_id != "scheduler"`) remain durably audited.
+            if actor_id != "scheduler" {
+                let audit = AuditLogEntry::new(
+                    "ORACLE_POLL",
+                    actor_id,
+                    None,
+                    format!(
+                        "Ingested Open-Meteo telemetry for {updated_count} zones; {} triggered events",
+                        staged_fired.len()
+                    ),
+                );
+                self.ledger
+                    .commit_audit(audit)
+                    .map_err(|e| format!("failed to persist poll audit entry: {e}"))?;
+            }
 
             for (zone_id, reading) in staged_readings {
                 store.readings.insert(zone_id, reading);
