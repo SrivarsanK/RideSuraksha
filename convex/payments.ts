@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import { internalMutation, query } from "./_generated/server";
+import { assertConvexWritesEnabled } from "./issuer";
 
 export const getSandboxPayout = query({
   args: { idempotencyKey: v.string() },
@@ -47,6 +48,7 @@ export const recordSandboxPayout = internalMutation({
     triggerType: v.string(),
   },
   handler: async (ctx, args) => {
+    assertConvexWritesEnabled();
     const existing = await ctx.db
       .query("sandboxPayouts")
       .withIndex("by_idempotencyKey", (q) =>

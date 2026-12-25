@@ -10,6 +10,20 @@ export type IssuerReconciliationPlan =
     };
 
 /**
+ * Throws if `CONVEX_WRITE_FREEZE` is set to `"true"` in Convex deployment env vars.
+ * Used during maintenance / Clerk issuer cutovers to block client writes (including
+ * reload-triggered `storeUser` calls) and privileged payout writes from snapshot
+ * through verification and issuer deployment.
+ */
+export function assertConvexWritesEnabled(): void {
+  if (process.env.CONVEX_WRITE_FREEZE?.trim().toLowerCase() === "true") {
+    throw new Error(
+      "Convex writes are temporarily frozen for maintenance (CONVEX_WRITE_FREEZE=true)",
+    );
+  }
+}
+
+/**
  * Validates and normalizes a Clerk Frontend API / JWT issuer URL.
  * Fail-closed: rejects missing values, non-HTTPS protocols, embedded credentials,
  * query strings, fragments, and bare `?` or `#` delimiters.
@@ -67,6 +81,13 @@ export function buildClerkTokenIdentifier(
   return `${normalizedIssuerDomain}|${trimmedSubject}`;
 }
 
+/**
+ * Validates an explicit operator-provided Clerk subject mapping table.
+ * Rejects blank/pipe subjects, duplicate sources, duplicate targets, and
+ * overlapping changed targets (`a -> b` when `b` is also a `fromSubject`) so
+ * paginated dry-run planning, live execution, and verification stay order-independent.
+ * Valid self-mappings (`a -> a`) and disjoint mappings (`a -> x`, `b -> y`) are allowed.
+ */
 export function validateSubjectMappings(
   mappings: ReadonlyArray<{ fromSubject: string; toSubject: string }>,
 ): Map<string, string> {
@@ -89,6 +110,14 @@ export function validateSubjectMappings(
     }
     forward.set(from, to);
     seenTargets.add(to);
+  }
+
+  for (const [from, to] of forward.entries()) {
+    if (from !== to && forward.has(to)) {
+      throw new Error(
+        `Overlapping subjectMappings target '${to}' cannot also appear as a fromSubject`,
+      );
+    }
   }
 
   return forward;

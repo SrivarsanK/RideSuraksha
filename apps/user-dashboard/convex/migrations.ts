@@ -178,15 +178,23 @@ export const backfillZoneTiers = internalMutation({
 /**
  * Operator-controlled, cursor-paginated reconciliation for switching a stateful
  * Convex deployment from one Clerk issuer domain to another without orphaning
- * existing user profiles, onboarding state, or sandbox payout history.
+ * existing user profiles and onboarding state.
  *
- * Run with `dryRun: true` first to inventory affected users and detect conflicts
- * before mutating production records. See `docs/CONVEX-STAGED-MIGRATION.md`.
+ * - Pass `mode: "same_subject"` when Clerk `sub` IDs (`user_*`) are preserved across
+ *   the issuer switch (e.g. Clerk dev -> prod custom domain promotion).
+ * - Pass `mode: "mapped_subjects"` with an explicit disjoint `subjectMappings` array
+ *   on EVERY dry-run and live page when Clerk subjects change across tenants, and also
+ *   run `migrations:reconcileSandboxPayoutSubjects` with the same `subjectMappings` so
+ *   all `sandboxPayouts` rows (including those without a `users` row) are rebound.
+ * - Note on client-local storage: browser receipts (`RideSuraksha_filed_claims_<clerkUserId>`)
+ *   are intentionally scoped per Clerk subject in browser `localStorage` and are never
+ *   auto-adopted across different subjects. See `docs/CONVEX-STAGED-MIGRATION.md`.
  */
 export const reconcileIssuerIdentities = internalMutation({
   args: {
     fromIssuer: v.string(),
     toIssuer: v.string(),
+    mode: v.union(v.literal("same_subject"), v.literal("mapped_subjects")),
     dryRun: v.optional(v.boolean()),
     batchSize: v.optional(v.number()),
     cursor: v.optional(v.union(v.string(), v.null())),
@@ -212,10 +220,19 @@ export const reconcileIssuerIdentities = internalMutation({
       throw new Error("fromIssuer and toIssuer must be different Clerk issuers");
     }
 
-    const subjectMap =
-      args.subjectMappings !== undefined
-        ? validateSubjectMappings(args.subjectMappings)
-        : undefined;
+    let subjectMap: Map<string, string> | undefined;
+    if (args.mode === "mapped_subjects") {
+      if (!args.subjectMappings || args.subjectMappings.length === 0) {
+        throw new Error(
+          "subjectMappings must be non-empty when mode is 'mapped_subjects'",
+        );
+      }
+      subjectMap = validateSubjectMappings(args.subjectMappings);
+    } else if (args.subjectMappings && args.subjectMappings.length > 0) {
+      throw new Error(
+        "subjectMappings must be omitted when mode is 'same_subject'",
+      );
+    }
 
     const dryRun = args.dryRun ?? false;
     const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 200);
@@ -224,8 +241,7 @@ export const reconcileIssuerIdentities = internalMutation({
       cursor: args.cursor ?? null,
     });
 
-    let reconciledUsers = 0;
-    let reconciledPayouts = 0;
+    let pageReconciledUsers = 0;
     const conflictingUserIds: string[] = [];
     const skippedMismatchedClerkId: string[] = [];
     const skippedUnmappedUsers: string[] = [];
@@ -289,41 +305,26 @@ export const reconcileIssuerIdentities = internalMutation({
         }
       }
 
-      const payoutsToRebind =
-        newSubject !== oldSubject
-          ? await ctx.db
-              .query("sandboxPayouts")
-              .withIndex("by_userId", (q) => q.eq("userId", oldSubject))
-              .collect()
-          : [];
-
       if (!dryRun) {
         await ctx.db.patch(user._id, {
           tokenIdentifier: nextTokenIdentifier,
           clerkId: newSubject,
           updatedAt: now,
         });
-        for (const payout of payoutsToRebind) {
-          await ctx.db.patch(payout._id, {
-            userId: newSubject,
-            updatedAt: now,
-          });
-        }
       }
 
       claimedTargets.add(nextTokenIdentifier);
       claimedSubjects.add(newSubject);
-      reconciledUsers += 1;
-      reconciledPayouts += payoutsToRebind.length;
+      pageReconciledUsers += 1;
     }
 
     return {
       dryRun,
+      mode: args.mode,
       fromIssuer: normalizedFromIssuer,
       toIssuer: normalizedToIssuer,
-      inspected: page.page.length,
-      reconciledUsers,
-      reconciledPayouts,
+      pageInspectedUsers: page.page.length,
+      pageReconciledUsers,
       conflictingUserIds,
       skippedMismatchedClerkId,
       skippedUnmappedUsers,
@@ -334,8 +335,77 @@ export const reconcileIssuerIdentities = internalMutation({
 });
 
 /**
- * Verifies full-table completion of `reconcileIssuerIdentities` before or after
- * switching `CLERK_JWT_ISSUER_DOMAIN` on a stateful Convex deployment.
+ * Operator-controlled, cursor-paginated migration over `sandboxPayouts` for
+ * subject-changing Clerk cutovers (`mode: "mapped_subjects"`). Scanning `sandboxPayouts`
+ * directly guarantees payouts are rebound even for mapped subjects that do not have
+ * a `users` profile row, while keeping per-page writes strictly bounded.
+ *
+ * Drain and confirm all in-flight privileged payout producer writes before running
+ * this migration under `CONVEX_WRITE_FREEZE=true` so pre-cutover retries do not collide
+ * with `payments:recordSandboxPayout`'s strict `userId` idempotency check.
+ */
+export const reconcileSandboxPayoutSubjects = internalMutation({
+  args: {
+    subjectMappings: v.array(
+      v.object({
+        fromSubject: v.string(),
+        toSubject: v.string(),
+      }),
+    ),
+    dryRun: v.optional(v.boolean()),
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    if (args.subjectMappings.length === 0) {
+      throw new Error("subjectMappings must be non-empty");
+    }
+    const subjectMap = validateSubjectMappings(args.subjectMappings);
+    const dryRun = args.dryRun ?? false;
+    const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 200);
+    const page = await ctx.db.query("sandboxPayouts").paginate({
+      numItems: limit,
+      cursor: args.cursor ?? null,
+    });
+
+    let pageReconciledPayouts = 0;
+    const now = Date.now();
+    for (const payout of page.page) {
+      const nextSubject = subjectMap.get(payout.userId);
+      if (nextSubject !== undefined && nextSubject !== payout.userId) {
+        if (!dryRun) {
+          await ctx.db.patch(payout._id, {
+            userId: nextSubject,
+            updatedAt: now,
+          });
+        }
+        pageReconciledPayouts += 1;
+      }
+    }
+
+    return {
+      dryRun,
+      pageInspectedPayouts: page.page.length,
+      pageReconciledPayouts,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+/**
+ * Page-scoped verifier for `reconcileIssuerIdentities` and `reconcileSandboxPayoutSubjects`.
+ *
+ * IMPORTANT: `pageInspectedUsers`, `pageRemainingOldIssuerUsers`, and `pageTargetIssuerUsers`
+ * cover ONLY the current `users` page (`page.page`). Operators must iterate every page using
+ * `continueCursor` until `isDone === true` and confirm `pageRemainingOldIssuerUsers === 0`
+ * on every page.
+ *
+ * When `oldSubjects` is provided (required for subject-changing cutovers), leftover
+ * `sandboxPayouts` under those old subjects are scanned once on the final page
+ * (`page.isDone === true`), setting `payoutCheckPerformed: true` and returning the exact
+ * `remainingOldSubjectPayouts` count; otherwise `payoutCheckPerformed` is `false` and
+ * `remainingOldSubjectPayouts` is `null` so an unperformed scan is never mistaken for `0`.
  */
 export const verifyIssuerReconciliationComplete = internalQuery({
   args: {
@@ -366,33 +436,46 @@ export const verifyIssuerReconciliationComplete = internalQuery({
       cursor: args.cursor ?? null,
     });
 
-    let remainingOldIssuerUsers = 0;
-    let targetIssuerUsers = 0;
+    let pageRemainingOldIssuerUsers = 0;
+    let pageTargetIssuerUsers = 0;
     for (const user of page.page) {
       if (user.tokenIdentifier.startsWith(fromPrefix)) {
-        remainingOldIssuerUsers += 1;
+        pageRemainingOldIssuerUsers += 1;
       } else if (user.tokenIdentifier.startsWith(toPrefix)) {
-        targetIssuerUsers += 1;
+        pageTargetIssuerUsers += 1;
       }
     }
 
-    let remainingOldSubjectPayouts = 0;
-    if (args.oldSubjects && args.oldSubjects.length > 0) {
-      for (const oldSubject of new Set(args.oldSubjects)) {
-        const trimmed = oldSubject.trim();
-        if (!trimmed) continue;
+    const normalizedOldSubjects =
+      args.oldSubjects && args.oldSubjects.length > 0
+        ? Array.from(
+            new Set(
+              args.oldSubjects
+                .map((s) => s.trim())
+                .filter((s) => s.length > 0),
+            ),
+          )
+        : [];
+
+    let payoutCheckPerformed = false;
+    let remainingOldSubjectPayouts: number | null = null;
+    if (page.isDone && normalizedOldSubjects.length > 0) {
+      payoutCheckPerformed = true;
+      remainingOldSubjectPayouts = 0;
+      for (const oldSubject of normalizedOldSubjects) {
         const leftover = await ctx.db
           .query("sandboxPayouts")
-          .withIndex("by_userId", (q) => q.eq("userId", trimmed))
+          .withIndex("by_userId", (q) => q.eq("userId", oldSubject))
           .collect();
         remainingOldSubjectPayouts += leftover.length;
       }
     }
 
     return {
-      inspected: page.page.length,
-      remainingOldIssuerUsers,
-      targetIssuerUsers,
+      pageInspectedUsers: page.page.length,
+      pageRemainingOldIssuerUsers,
+      pageTargetIssuerUsers,
+      payoutCheckPerformed,
       remainingOldSubjectPayouts,
       isDone: page.isDone,
       continueCursor: page.continueCursor,

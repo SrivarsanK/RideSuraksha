@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  assertConvexWritesEnabled,
   buildClerkTokenIdentifier,
   normalizeClerkIssuerDomain,
   planUserIssuerReconciliation,
@@ -9,12 +10,18 @@ import {
 } from '../../convex/issuer';
 
 const ORIGINAL_ISSUER = process.env.CLERK_JWT_ISSUER_DOMAIN;
+const ORIGINAL_FREEZE = process.env.CONVEX_WRITE_FREEZE;
 
 afterEach(() => {
   if (ORIGINAL_ISSUER === undefined) {
     delete process.env.CLERK_JWT_ISSUER_DOMAIN;
   } else {
     process.env.CLERK_JWT_ISSUER_DOMAIN = ORIGINAL_ISSUER;
+  }
+  if (ORIGINAL_FREEZE === undefined) {
+    delete process.env.CONVEX_WRITE_FREEZE;
+  } else {
+    process.env.CONVEX_WRITE_FREEZE = ORIGINAL_FREEZE;
   }
   vi.resetModules();
 });
@@ -75,6 +82,20 @@ describe('Convex Clerk auth.config.ts and issuer utilities', () => {
     ).rejects.toThrow(/clean https:\/\/ issuer URL/);
   });
 
+  it('enforces CONVEX_WRITE_FREEZE=true to block client and payout writes during cutover', () => {
+    delete process.env.CONVEX_WRITE_FREEZE;
+    expect(() => assertConvexWritesEnabled()).not.toThrow();
+
+    process.env.CONVEX_WRITE_FREEZE = 'false';
+    expect(() => assertConvexWritesEnabled()).not.toThrow();
+
+    process.env.CONVEX_WRITE_FREEZE = 'true';
+    expect(() => assertConvexWritesEnabled()).toThrow(/CONVEX_WRITE_FREEZE=true/);
+
+    process.env.CONVEX_WRITE_FREEZE = '  TRUE  ';
+    expect(() => assertConvexWritesEnabled()).toThrow(/CONVEX_WRITE_FREEZE=true/);
+  });
+
   it('plans issuer identity reconciliation safely for subject-preserving and mapped cutovers', () => {
     const fromIssuer = normalizeClerkIssuerDomain('https://old-issuer.clerk.accounts.dev/');
     const toIssuer = normalizeClerkIssuerDomain('https://new-issuer.clerk.accounts.dev/');
@@ -96,6 +117,7 @@ describe('Convex Clerk auth.config.ts and issuer utilities', () => {
     // Explicit subject mapping rebinds old subject to verified target subject and skips unmapped users
     const mapping = validateSubjectMappings([
       { fromSubject: 'user_old_1', toSubject: 'user_new_1' },
+      { fromSubject: 'user_same', toSubject: 'user_same' },
     ]);
     const mapped = planUserIssuerReconciliation({
       tokenIdentifier: 'https://old-issuer.clerk.accounts.dev|user_old_1',
@@ -139,7 +161,15 @@ describe('Convex Clerk auth.config.ts and issuer utilities', () => {
     expect(otherIssuer.action).toBe('ignore');
   });
 
-  it('rejects duplicate or invalid entries in subjectMappings', () => {
+  it('rejects duplicate, invalid, or overlapping changed subjectMappings while allowing self-mappings', () => {
+    const valid = validateSubjectMappings([
+      { fromSubject: 'user_self', toSubject: 'user_self' },
+      { fromSubject: 'user_a', toSubject: 'user_x' },
+      { fromSubject: 'user_b', toSubject: 'user_y' },
+    ]);
+    expect(valid.get('user_self')).toBe('user_self');
+    expect(valid.get('user_a')).toBe('user_x');
+
     expect(() =>
       validateSubjectMappings([
         { fromSubject: 'user_a', toSubject: 'user_x' },
@@ -153,14 +183,20 @@ describe('Convex Clerk auth.config.ts and issuer utilities', () => {
       ])
     ).toThrow(/Duplicate toSubject/);
     expect(() =>
+      validateSubjectMappings([
+        { fromSubject: 'user_a', toSubject: 'user_b' },
+        { fromSubject: 'user_b', toSubject: 'user_c' },
+      ])
+    ).toThrow(/Overlapping subjectMappings target/);
+    expect(() =>
       validateSubjectMappings([{ fromSubject: 'bad|sub', toSubject: 'user_x' }])
     ).toThrow(/non-empty Clerk subjects/);
   });
 
-  it('keeps root convex/ and apps/user-dashboard/convex/ auth and migration files identical', () => {
+  it('keeps root convex/ and apps/user-dashboard/convex/ mirrored files identical', () => {
     const appConvexDir = path.resolve(__dirname, '../../convex');
     const rootConvexDir = path.resolve(__dirname, '../../../../convex');
-    for (const file of ['issuer.ts', 'auth.config.ts', 'migrations.ts']) {
+    for (const file of ['issuer.ts', 'auth.config.ts', 'migrations.ts', 'users.ts', 'payments.ts']) {
       expect(fs.readFileSync(path.join(appConvexDir, file), 'utf8')).toBe(
         fs.readFileSync(path.join(rootConvexDir, file), 'utf8')
       );
