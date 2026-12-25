@@ -25,6 +25,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { getWorkerPremiumStorageKey } from "@/lib/api";
 
 export default function SettingsPage() {
   const { language, setLanguage } = useLanguage();
@@ -37,8 +38,18 @@ export default function SettingsPage() {
   const [zoneToRemove, setZoneToRemove] = useState<string | null>(null);
   const [newSelectedZone, setNewSelectedZone] = useState<string | null>(null);
 
-  // FETCH PREMIUM FOR FEE CALCULATION
-  const premiumAmount = typeof window !== 'undefined' ? Number(localStorage.getItem('RideSuraksha_premiumAmount') || 23) : 23;
+  // FETCH WORKER-SCOPED SANDBOX ESTIMATE FOR FEE CALCULATION
+  let premiumAmount = 23;
+  if (typeof window !== 'undefined') {
+    try {
+      const stored = localStorage.getItem(getWorkerPremiumStorageKey(user?.id));
+      if (stored && Number.isFinite(Number(stored))) {
+        premiumAmount = Number(stored);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }
   const protocolFee = 150; // Formula Protocol Fee
   const surchargeFee = Math.round(premiumAmount * 0.01);
   const totalReassignmentFee = protocolFee + surchargeFee;

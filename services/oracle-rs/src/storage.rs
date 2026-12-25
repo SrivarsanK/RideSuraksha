@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -105,8 +105,6 @@ enum TailRepair {
 
 struct JournalScanResult {
     records: Vec<JournalRecord>,
-    /// Verified byte length after the last valid line (before applying `AppendNewline`).
-    clean_len: u64,
     repair: TailRepair,
 }
 
@@ -143,9 +141,23 @@ impl DurableLedger {
                 verify_dir_writable(&path)?;
                 let journal = path.join("journal.jsonl");
                 migrate_legacy_ledger_files(&path, &journal)?;
-                if journal.exists() {
-                    verify_journal_appendable(&journal)?;
+                if !journal.exists() {
+                    // Durably initialize journal.jsonl and sync its directory entry at startup so
+                    // the first acknowledged control operation on a fresh disk cannot lose its inode.
+                    let file = OpenOptions::new()
+                        .create_new(true)
+                        .write(true)
+                        .open(&journal)
+                        .map_err(|e| {
+                            format!("failed to initialize journal {}: {e}", journal.display())
+                        })?;
+                    file.sync_all().map_err(|e| {
+                        format!("failed to fsync new journal {}: {e}", journal.display())
+                    })?;
+                    drop(file);
+                    sync_dir(&path)?;
                 }
+                verify_journal_appendable(&journal)?;
                 Some(journal)
             }
             None => None,
@@ -303,11 +315,17 @@ impl DurableLedger {
         }
 
         if let Some(ref path) = self.journal_path {
-            let state = self
-                .write_guard
-                .lock()
-                .map_err(|_| "ledger write lock poisoned".to_string())?;
-            return read_audit_entries_reverse(path, state.clean_len, limit, offset);
+            // Snapshot the verified immutable append-only prefix under the lock, then release
+            // the writer lock before streaming backward so large-offset audit reads never block
+            // concurrent pause, fraud, or payout commits.
+            let snapshot_len = {
+                let state = self
+                    .write_guard
+                    .lock()
+                    .map_err(|_| "ledger write lock poisoned".to_string())?;
+                state.clean_len
+            };
+            return read_audit_entries_reverse(path, snapshot_len, limit, offset);
         }
 
         if let Some(ref mem) = self.memory_audit {
@@ -780,36 +798,122 @@ fn read_legacy_jsonl<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Vec<T>
     Ok(records)
 }
 
+/// Streams `journal.jsonl` line-by-line at startup with O(1) line buffer RAM, folding control
+/// transitions directly into live indexes and discarding `AuditOnly`/superseded records so
+/// replay memory stays bounded by active control state + unique payout keys rather than full file size.
 fn load_and_repair_journal(path: &Path) -> Result<(LoadedLedgerState, u64), String> {
-    let scan = read_journal_records(path)?;
-    let final_clean_len = apply_tail_repair(path, scan.clean_len, scan.repair)?;
-
     let mut sandbox_payouts = HashMap::new();
     let mut paused_zones = HashSet::new();
     let mut fraud_resolutions = HashMap::new();
 
-    for record in scan.records {
-        match record {
-            JournalRecord::AuditOnly { .. } => {}
-            JournalRecord::ZonePause {
-                zone_id, paused, ..
-            } => {
-                if paused {
-                    paused_zones.insert(zone_id);
-                } else {
-                    paused_zones.remove(&zone_id);
+    if !path.exists() {
+        return Ok((
+            LoadedLedgerState {
+                sandbox_payouts,
+                paused_zones,
+                fraud_resolutions,
+            },
+            0,
+        ));
+    }
+
+    let file = File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut line_buf = Vec::new();
+    let mut offset: u64 = 0;
+    let mut clean_len: u64 = 0;
+    let mut line_no: usize = 0;
+    let mut repair = TailRepair::None;
+
+    loop {
+        line_buf.clear();
+        let bytes_read = reader
+            .read_until(b'\n', &mut line_buf)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        if bytes_read == 0 {
+            break;
+        }
+        line_no += 1;
+        let start = offset;
+        offset = offset
+            .checked_add(bytes_read as u64)
+            .ok_or_else(|| "journal byte offset overflow".to_string())?;
+        let has_newline = line_buf.ends_with(b"\n");
+        let line_slice = if has_newline {
+            &line_buf[..line_buf.len() - 1]
+        } else {
+            &line_buf[..]
+        };
+
+        let line_str = match std::str::from_utf8(line_slice) {
+            Ok(s) => s.trim(),
+            Err(err) => {
+                if !has_newline {
+                    repair = TailRepair::TruncateTo(start);
+                    clean_len = start;
+                    break;
+                }
+                return Err(format!(
+                    "corrupted UTF-8 journal record at {}:{line_no}: {err}",
+                    path.display()
+                ));
+            }
+        };
+
+        if line_str.is_empty() {
+            if !has_newline {
+                repair = TailRepair::TruncateTo(start);
+                clean_len = start;
+                break;
+            }
+            clean_len = offset;
+            continue;
+        }
+
+        match serde_json::from_str::<JournalRecord>(line_str) {
+            Ok(record) => {
+                match record {
+                    JournalRecord::AuditOnly { .. } => {}
+                    JournalRecord::ZonePause {
+                        zone_id, paused, ..
+                    } => {
+                        if paused {
+                            paused_zones.insert(zone_id);
+                        } else {
+                            paused_zones.remove(&zone_id);
+                        }
+                    }
+                    JournalRecord::FraudResolution {
+                        claim_id, status, ..
+                    } => {
+                        fraud_resolutions.insert(claim_id, status);
+                    }
+                    JournalRecord::SandboxPayout { record, .. } => {
+                        sandbox_payouts.insert(record.idempotency_key.clone(), record);
+                    }
+                }
+                clean_len = offset;
+                if !has_newline {
+                    repair = TailRepair::AppendNewline;
+                    break;
                 }
             }
-            JournalRecord::FraudResolution {
-                claim_id, status, ..
-            } => {
-                fraud_resolutions.insert(claim_id, status);
-            }
-            JournalRecord::SandboxPayout { record, .. } => {
-                sandbox_payouts.insert(record.idempotency_key.clone(), record);
+            Err(err) => {
+                if !has_newline {
+                    repair = TailRepair::TruncateTo(start);
+                    clean_len = start;
+                    break;
+                }
+                return Err(format!(
+                    "corrupted journal record at {}:{line_no}: {err}",
+                    path.display()
+                ));
             }
         }
     }
+
+    drop(reader);
+    let final_clean_len = apply_tail_repair(path, clean_len, repair)?;
 
     Ok((
         LoadedLedgerState {
@@ -967,31 +1071,6 @@ fn truncate_and_sync(path: &Path, clean_len: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Parses all complete records from `path`.
-///
-/// - Rejects any malformed interior line or newline-terminated line with an error containing
-///   file path and 1-based line number.
-/// - Tolerates an incomplete terminal record lacking a trailing newline (`TailRepair::TruncateTo`)
-///   and normalizes a complete terminal JSON record missing its trailing newline
-///   (`TailRepair::AppendNewline`) so the next append can never concatenate two JSON objects.
-fn read_journal_records(path: &Path) -> Result<JournalScanResult, String> {
-    if !path.exists() {
-        return Ok(JournalScanResult {
-            records: Vec::new(),
-            clean_len: 0,
-            repair: TailRepair::None,
-        });
-    }
-
-    let file = File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
-    let mut raw = Vec::new();
-    BufReader::new(file)
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-
-    scan_journal_bytes(path, &raw, 0)
-}
-
 fn scan_journal_bytes(
     path: &Path,
     raw: &[u8],
@@ -1000,7 +1079,6 @@ fn scan_journal_bytes(
     let mut records = Vec::new();
     let mut offset = 0_usize;
     let mut line_no = 0_usize;
-    let mut clean_len = base_offset;
     let mut repair = TailRepair::None;
 
     while offset < raw.len() {
@@ -1018,7 +1096,6 @@ fn scan_journal_bytes(
             Err(err) => {
                 if !has_newline {
                     repair = TailRepair::TruncateTo(abs_start);
-                    clean_len = abs_start;
                     break;
                 }
                 return Err(format!(
@@ -1031,11 +1108,9 @@ fn scan_journal_bytes(
         if line_str.is_empty() {
             if !has_newline {
                 repair = TailRepair::TruncateTo(abs_start);
-                clean_len = abs_start;
                 break;
             }
             offset = next_offset;
-            clean_len = base_offset + offset as u64;
             continue;
         }
 
@@ -1043,7 +1118,6 @@ fn scan_journal_bytes(
             Ok(rec) => {
                 records.push(rec);
                 offset = next_offset;
-                clean_len = base_offset + offset as u64;
                 if !has_newline {
                     // Valid complete JSON lacking a trailing '\n': repair by persisting '\n'
                     // before allowing any subsequent append so records never concatenate.
@@ -1054,7 +1128,6 @@ fn scan_journal_bytes(
                 if !has_newline {
                     // Incomplete terminal write (no trailing newline): safe to truncate back to `abs_start`.
                     repair = TailRepair::TruncateTo(abs_start);
-                    clean_len = abs_start;
                     break;
                 }
                 return Err(format!(
@@ -1065,11 +1138,7 @@ fn scan_journal_bytes(
         }
     }
 
-    Ok(JournalScanResult {
-        records,
-        clean_len,
-        repair,
-    })
+    Ok(JournalScanResult { records, repair })
 }
 
 /// Streams backward from `clean_len` in 8 KiB chunks so audit pagination performs work
@@ -1217,6 +1286,10 @@ mod tests {
         let journal = dir.join("journal.jsonl");
 
         let (ledger, _) = DurableLedger::open(Some(dir.clone())).expect("open");
+        assert!(
+            journal.exists(),
+            "startup must durably initialize journal.jsonl on a fresh state directory"
+        );
         ledger
             .commit_zone_pause(
                 "CH-RED-01".to_string(),

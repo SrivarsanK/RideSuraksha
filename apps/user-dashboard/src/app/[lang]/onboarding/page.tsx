@@ -3,6 +3,7 @@
 import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
+import { useUser } from "@clerk/nextjs";
 import { ArrowRight, ShieldCheck, BadgeCheck } from "lucide-react";
 import { Translate } from "@/components/ui/translate";
 import { useLanguage } from "@/contexts/LanguageContext";
@@ -16,6 +17,10 @@ import { ZoneSelectionStep } from "@/components/enrollment/steps/ZoneSelectionSt
 import { RideSurakshaStep } from "@/components/enrollment/steps/RideSurakshaStep";
 import { UpiAutopayStep } from "@/components/enrollment/steps/UpiAutopayStep";
 import { createAnonymizedWorkerToken } from "@/data/chennaiZones";
+import {
+  getWorkerPendingUpiStorageKey,
+  getWorkerUpiStorageKey,
+} from "@/lib/api";
 import { completeOnboarding } from "./actions";
 
 const PARTNER_LOGOS: Record<string, string> = {
@@ -50,6 +55,7 @@ export default function EnrollmentWizardPage() {
 }
 
 function EnrollmentWizard() {
+  const { user, isLoaded } = useUser();
   const [step, setStep] = useState(1);
   const [scrolled, setScrolled] = useState(false);
   const { language, t } = useLanguage();
@@ -327,7 +333,7 @@ function EnrollmentWizard() {
                 )}
 
                 <Button
-                  disabled={completing}
+                  disabled={completing || !isLoaded}
                   onClick={async () => {
                     setCompleting(true);
                     setCompletionError(null);
@@ -342,7 +348,11 @@ function EnrollmentWizard() {
                         return;
                       }
                       try {
-                        localStorage.setItem("RideSuraksha_upi", formData.sandboxPayoutHandle);
+                        localStorage.setItem(
+                          getWorkerUpiStorageKey(user?.id),
+                          formData.sandboxPayoutHandle
+                        );
+                        localStorage.removeItem(getWorkerPendingUpiStorageKey(user?.id));
                       } catch {
                         // non-fatal if storage unavailable
                       }

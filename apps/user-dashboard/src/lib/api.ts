@@ -41,6 +41,18 @@ export function getPendingClaimStorageKey(claimId: string, userId?: string | nul
   return `RideSuraksha_pending_claim_${normalizeUserScope(userId)}_${claimId}`;
 }
 
+export function getWorkerUpiStorageKey(userId?: string | null): string {
+  return `RideSuraksha_upi_${normalizeUserScope(userId)}`;
+}
+
+export function getWorkerPendingUpiStorageKey(userId?: string | null): string {
+  return `RideSuraksha_pending_upi_${normalizeUserScope(userId)}`;
+}
+
+export function getWorkerPremiumStorageKey(userId?: string | null): string {
+  return `RideSuraksha_premiumAmount_${normalizeUserScope(userId)}`;
+}
+
 export interface MonitoredZoneItem {
   id: string;
   name: string;

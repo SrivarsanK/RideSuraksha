@@ -1,12 +1,17 @@
 "use client";
 
 import React, { useState } from "react";
+import { useUser } from "@clerk/nextjs";
 import { Smartphone, Loader2, ArrowRight, ShieldCheck, AlertTriangle } from "lucide-react";
 import { Translate } from "@/components/ui/translate";
 import { useLanguage } from "@/contexts/LanguageContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
+import {
+  getWorkerPendingUpiStorageKey,
+  getWorkerPremiumStorageKey,
+} from "@/lib/api";
 
 interface UpiAutopayStepProps {
   initialUpi?: string;
@@ -17,12 +22,14 @@ interface UpiAutopayStepProps {
 }
 
 export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiAutopayStepProps) {
+  const { user, isLoaded } = useUser();
   const { t } = useLanguage();
   const [upi, setUpi] = useState(initialUpi || "rider.sandbox@upi");
   const [status, setStatus] = useState<"idle" | "verifying" | "success">("idle");
   const [error, setError] = useState("");
 
   const handleSaveSandboxHandle = () => {
+    if (!isLoaded) return;
     const trimmed = upi.trim();
     if (!trimmed.includes("@") || trimmed.length < 5) {
       setError(t("onboarding.upiInvalidError"));
@@ -34,8 +41,8 @@ export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiA
     setTimeout(() => {
       try {
         if (typeof window !== "undefined") {
-          localStorage.setItem("RideSuraksha_pending_upi", trimmed);
-          localStorage.setItem("RideSuraksha_premiumAmount", amount.toString());
+          localStorage.setItem(getWorkerPendingUpiStorageKey(user?.id), trimmed);
+          localStorage.setItem(getWorkerPremiumStorageKey(user?.id), amount.toString());
         }
       } catch {
         setStatus("idle");
@@ -109,7 +116,7 @@ export function UpiAutopayStep({ initialUpi = "", amount, onNext, onBack }: UpiA
           </Button>
           <Button
             onClick={handleSaveSandboxHandle}
-            disabled={status !== "idle"}
+            disabled={status !== "idle" || !isLoaded}
             className="h-14 flex-[2] bg-primary hover:bg-primary/90 font-black text-sm uppercase tracking-widest rounded-2xl flex items-center justify-center gap-2 border-none"
           >
             {status === "verifying" ? (

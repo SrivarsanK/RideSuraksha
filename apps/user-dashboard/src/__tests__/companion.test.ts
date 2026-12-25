@@ -7,6 +7,9 @@ import {
 import {
   getPendingClaimStorageKey,
   getWorkerClaimsStorageKey,
+  getWorkerPendingUpiStorageKey,
+  getWorkerPremiumStorageKey,
+  getWorkerUpiStorageKey,
 } from '@/lib/api';
 import {
   mapTriggerEventsToClaims,
@@ -210,6 +213,18 @@ describe('Bilingual EN/TA companion integrity', () => {
       expect(TriggerService.clearLegacyOriginClaims()).toBe(false);
       expect(TriggerService.hasLegacyOriginClaims()).toBe(true);
       globalThis.localStorage.removeItem = origRemove;
+      // Worker-scoped payout handle prefers newer pending choice and never adopts unowned legacy keys
+      store.set('RideSuraksha_upi', 'legacy.other@upi');
+      store.set(getWorkerUpiStorageKey('user_worker_1'), 'finalized.w1@upi');
+      store.set(getWorkerPendingUpiStorageKey('user_worker_1'), 'pending.new.w1@upi');
+      store.set(getWorkerPremiumStorageKey('user_worker_1'), '35');
+      const summaryW1 = await DashboardAPI.getSummary('user_worker_1');
+      expect(summaryW1.policy.upiId).toBe('pending.new.w1@upi');
+      expect(summaryW1.policy.premiumAmount).toBe(35);
+
+      // Different user does not inherit worker_1's or legacy origin-wide handle
+      const summaryW2 = await DashboardAPI.getSummary('user_worker_2');
+      expect(summaryW2.policy.upiId).toBe('rider.sandbox@upi');
     } finally {
       Object.defineProperty(globalThis, 'window', {
         value: prevWindow,

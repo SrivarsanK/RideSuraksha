@@ -3,6 +3,9 @@ import {
   TriggerEvent,
   type FiledSandboxClaim,
   getWorkerClaimsStorageKey,
+  getWorkerPendingUpiStorageKey,
+  getWorkerPremiumStorageKey,
+  getWorkerUpiStorageKey,
 } from "../api";
 import { DashboardSummary, UserPolicy, ClaimHistoryItem } from "../types/dashboard";
 
@@ -95,7 +98,7 @@ export class DashboardAPI {
       const latestTrigger = selectEligibleLatestTrigger(remoteTriggers, filedClaims);
 
       return {
-        policy: this.getSandboxPolicy(),
+        policy: this.getSandboxPolicy(userId),
         recentClaims: [...localClaimItems, ...remoteHistory].slice(0, 12),
         stats: {
           revenueProtected: filedClaims.reduce((sum, c) => sum + (Number(c.amount) || 0), 0),
@@ -106,27 +109,29 @@ export class DashboardAPI {
         latestTrigger,
       };
     } catch {
-      return this.getFallbackSummary();
+      return this.getFallbackSummary(userId);
     }
   }
 
-  private static getSandboxPolicy(): UserPolicy {
+  private static getSandboxPolicy(userId?: string | null): UserPolicy {
     let storedEstimate = 25;
     if (typeof window !== "undefined") {
       try {
-        const p = localStorage.getItem("RideSuraksha_premiumAmount");
+        const p = localStorage.getItem(getWorkerPremiumStorageKey(userId));
         if (p && Number.isFinite(Number(p))) storedEstimate = Number(p);
       } catch {
         // ignore storage restrictions
       }
     }
 
+    // Scope displayed payout handle strictly to the authenticated worker, preferring a newer
+    // in-progress pending handle over an older finalized value without adopting unowned legacy keys.
     let upiId = "rider.sandbox@upi";
     if (typeof window !== "undefined") {
       try {
         upiId =
-          localStorage.getItem("RideSuraksha_upi") ||
-          localStorage.getItem("RideSuraksha_pending_upi") ||
+          localStorage.getItem(getWorkerPendingUpiStorageKey(userId)) ||
+          localStorage.getItem(getWorkerUpiStorageKey(userId)) ||
           upiId;
       } catch {
         // ignore storage restrictions
@@ -261,9 +266,9 @@ export class DashboardAPI {
     };
   }
 
-  private static getFallbackSummary(): DashboardSummary {
+  private static getFallbackSummary(userId?: string | null): DashboardSummary {
     return {
-      policy: this.getSandboxPolicy(),
+      policy: this.getSandboxPolicy(userId),
       recentClaims: [],
       stats: {
         revenueProtected: 0,
