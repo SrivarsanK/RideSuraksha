@@ -1,5 +1,6 @@
 import { mutation, query } from "./_generated/server";
 import { v } from "convex/values";
+import { assertConvexWritesEnabled } from "./issuer";
 
 export const getMe = query({
   args: {},
@@ -26,6 +27,7 @@ export const getProfile = query({
 export const storeUser = mutation({
   args: {},
   handler: async (ctx) => {
+    assertConvexWritesEnabled();
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) {
       throw new Error("Not authenticated");
@@ -86,6 +88,7 @@ export const completeOnboarding = mutation({
     language: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
+    assertConvexWritesEnabled();
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
 
@@ -128,6 +131,7 @@ export const updateProfile = mutation({
     ),
   },
   handler: async (ctx, args) => {
+    assertConvexWritesEnabled();
     const identity = await ctx.auth.getUserIdentity();
     if (!identity) throw new Error("Not authenticated");
 
