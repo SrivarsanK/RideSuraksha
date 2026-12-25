@@ -3,6 +3,7 @@
 import React, { useState, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useSearchParams, useRouter } from "next/navigation";
+import { useUser } from "@clerk/nextjs";
 import { 
   Upload, FileText, CheckCircle, AlertCircle, 
   Video, X, Trash2, Shield, Info
@@ -12,6 +13,30 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Translate } from "@/components/ui/translate";
+import { useLanguage } from "@/contexts/LanguageContext";
+import { getPendingClaimStorageKey, type TriggerEvent } from "@/lib/api";
+
+import type { Claim } from "./ClaimHistory";
+
+const VALID_TRIGGER_TYPES = new Set<TriggerEvent["triggerType"]>([
+  "RAINFALL",
+  "AQI",
+  "HEAT_INDEX",
+  "FLOOD",
+  "CIVIL_DISRUPTION",
+]);
+
+function resolveTriggerType(
+  rawParam: string | null,
+  claimType: string
+): TriggerEvent["triggerType"] {
+  if (rawParam && VALID_TRIGGER_TYPES.has(rawParam as TriggerEvent["triggerType"])) {
+    return rawParam as TriggerEvent["triggerType"];
+  }
+  if (claimType === "Bad Air Quality") return "AQI";
+  if (claimType === "Others") return "CIVIL_DISRUPTION";
+  return "RAINFALL";
+}
 
 const claimTypes = [
   "Weather Disruption",
@@ -19,79 +44,97 @@ const claimTypes = [
   "Others"
 ];
 
-export function ClaimForm({ onSuccess }: { onSuccess: (claim: any) => void }) {
+export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user, isLoaded } = useUser();
+  const { t, language } = useLanguage();
   const typeParam = searchParams.get('type');
-  
   const titleParam = searchParams.get('title');
-  
+  const triggerTypeParam = searchParams.get('triggerType');
+  const boundTriggerId = searchParams.get('triggerId') || '';
+  const hasBoundTrigger = boundTriggerId.length > 0;
+  const initialClaimType =
+    typeParam && claimTypes.includes(typeParam) ? typeParam : claimTypes[0];
+
   const [video, setVideo] = useState<File | null>(null);
   const [reason, setReason] = useState("");
-  const [claimType, setClaimType] = useState(typeParam || claimTypes[0]);
+  const [claimType, setClaimType] = useState(initialClaimType);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSuccess, setIsSuccess] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSuccess] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // Sync state if param changes (e.g. user navigates while component mounted)
-  React.useEffect(() => {
-    if (typeParam && claimTypes.includes(typeParam)) {
-      setClaimType(typeParam);
-    }
-  }, [typeParam]);
 
   const handleVideoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
       setVideo(e.target.files[0]);
+      if (submitError) setSubmitError(null);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!video || !reason) {
-      console.warn("Validation failed: video or reason missing");
+    if (!video || !reason.trim()) {
+      setSubmitError(t("claims.validationMissingInput"));
       return;
     }
 
+    setSubmitError(null);
     setIsSubmitting(true);
-    console.log("Submitting claim evidence...", { title: titleParam || claimType });
 
     try {
-      // 1. Emit the claim via Socket.IO for real-time cross-app notification
-      const claimId = `CLM-${Math.floor(Math.random() * 9000) + 1000}`;
-      const claimData = {
-        id: claimId,
-        type: titleParam || claimType,
-        reason,
-        amount: searchParams.get('amount') || "₹1,000",
-        timestamp: new Date().toISOString(),
-        userName: "Arunavo" // Ideally from Clerk user
-      };
+      const amount = Number((searchParams.get('amount') || '500').replace(/[^\d.]/g, '')) || 500;
+      const triggerId = boundTriggerId;
+      const zone = searchParams.get('zone') || 'CH-ORG-01';
+      // When bound to an Oracle trigger occurrence, keep triggerId, explicit triggerType
+      // (including HEAT_INDEX/FLOOD), and title locked together for idempotent deduplication.
+      // For standalone manual filings without triggerId, derive triggerType from the selected button.
+      const triggerType = resolveTriggerType(
+        hasBoundTrigger ? triggerTypeParam : null,
+        claimType
+      );
+      const effectiveTitle = hasBoundTrigger ? (titleParam || claimType) : claimType;
+      const claimId = `SBX-${Date.now().toString(36).toUpperCase()}`;
 
-      import("@/lib/socket").then(({ socket }) => {
-        if (socket.connected) {
-          socket.emit("submit-claim", claimData);
-          console.log("📡 Claim emitted to socket hub");
-        }
+      // Keep worker free-text explanation out of the navigation URL; hand off transiently
+      // via worker-scoped sessionStorage keyed by opaque claimId, and abort navigation if
+      // browser storage blocks the handoff so audit never falls back to default values.
+      const pendingPayload = {
+        claimId,
+        title: effectiveTitle,
+        amount,
+        zone,
+        triggerType,
+        reason: reason.trim().slice(0, 500),
+        triggerId: triggerId || undefined,
+      };
+      try {
+        sessionStorage.setItem(
+          getPendingClaimStorageKey(claimId, user?.id),
+          JSON.stringify(pendingPayload)
+        );
+      } catch {
+        setSubmitError(t("claims.auditStorageError"));
+        setIsSubmitting(false);
+        return;
+      }
+
+      onSuccess({
+        id: claimId,
+        type: effectiveTitle,
+        reason,
+        status: "Pending",
+        date: new Date().toLocaleDateString("en-IN"),
+        videoName: video.name,
+        amountRequested: `₹${amount}`,
       });
 
-      // Mimic small upload delay for UX
-      await new Promise(resolve => setTimeout(resolve, 1500));
-      
-      // Redirect to the AI Audit/Fraud detection page
-      const params = new URLSearchParams();
-      params.set('title', titleParam || claimType);
-      
-      const amountParam = searchParams.get('amount');
-      if (amountParam) params.set('amount', amountParam);
-      
-      console.log("Redirecting to audit page:", `/claims/audit?${params.toString()}`);
-      router.push(`/claims/audit?${params.toString()}`);
-    } catch (err) {
-      console.error("Submission failed:", err);
+      // Single persistence owner is /[lang]/claims/audit (idempotent by claimId/triggerId).
+      router.push(`/${language}/claims/audit?claimId=${encodeURIComponent(claimId)}`);
+    } catch {
+      setSubmitError(t("claims.submitFailedFallback"));
       setIsSubmitting(false);
     }
-
   };
 
   return (
@@ -202,18 +245,25 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: any) => void }) {
           {/* Claim Type */}
           <div className="space-y-4">
             <Label className="text-[10px] font-black uppercase tracking-[0.2em] text-primary italic">
-              <Translate text={`Selected: ${titleParam || claimType}`} />
+              <Translate text={`Selected: ${hasBoundTrigger ? (titleParam || claimType) : claimType}`} />
             </Label>
             <div className="flex flex-wrap gap-3">
               {claimTypes.map((type) => (
                 <button
                   key={type}
                   type="button"
-                  onClick={() => setClaimType(type)}
+                  disabled={hasBoundTrigger}
+                  onClick={() => {
+                    if (!hasBoundTrigger) {
+                      setClaimType(type);
+                    }
+                  }}
                   className={`px-7 py-3.5 rounded-full text-[9px] font-black uppercase tracking-widest transition-all border ${
                     claimType === type 
                       ? "bg-primary text-white border-primary shadow-[0_8px_24px_-6px_rgba(249,115,22,0.4)] scale-[1.03]" 
-                      : "bg-white/[0.03] text-white/30 border-white/[0.06] hover:bg-white/[0.06] hover:text-white/60"
+                      : hasBoundTrigger
+                        ? "bg-white/[0.015] text-white/15 border-white/[0.04] cursor-not-allowed opacity-50"
+                        : "bg-white/[0.03] text-white/30 border-white/[0.06] hover:bg-white/[0.06] hover:text-white/60"
                   }`}
                 >
                   <Translate text={type} />
@@ -230,14 +280,27 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: any) => void }) {
             <Textarea 
               placeholder="Describe the disruption for the AI auditor..."
               value={reason}
-              onChange={(e) => setReason(e.target.value)}
+              onChange={(e) => {
+                setReason(e.target.value);
+                if (submitError) setSubmitError(null);
+              }}
               className="bg-white/[0.025] border-white/[0.06] rounded-3xl p-6 h-36 focus:border-primary/40 focus:ring-0 text-white placeholder:text-white/[0.08] text-[12px] font-medium tracking-wide resize-none"
             />
           </div>
 
+          {submitError && (
+            <div
+              role="alert"
+              className="flex items-center gap-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 p-4 text-xs font-bold text-rose-300"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" />
+              <span>{submitError}</span>
+            </div>
+          )}
+
           <Button 
             type="submit"
-            disabled={!video || !reason || isSubmitting || isSuccess}
+            disabled={!isLoaded || !video || !reason || isSubmitting || isSuccess}
             className={`w-full h-16 rounded-full uppercase font-black text-[11px] tracking-[0.3em] italic transition-all relative overflow-hidden border-none ${
               isSuccess 
                 ? "bg-emerald-500 hover:bg-emerald-600 shadow-[0_12px_32px_-8px_rgba(16,185,129,0.4)]" 

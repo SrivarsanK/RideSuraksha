@@ -1,54 +1,21 @@
-version: '3.8'
-
 services:
-  db:
-    image: timescale/timescaledb:latest-pg15
-    container_name: RideSuraksha-db
-    environment:
-      - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=password
-      - POSTGRES_DB=ridesuraksha
-    ports:
-      - "5432:5432"
-    volumes:
-      - pgdata:/var/lib/postgresql/data
-
-  redis:
-    image: redis:7.2-alpine
-    container_name: RideSuraksha-redis
-    ports:
-      - "6379:6379"
-    volumes:
-      - redisdata:/data
-
-  backend:
+  oracle:
     build:
-      context: ./backend
+      context: ./services/oracle-rs
       dockerfile: Dockerfile
-    container_name: RideSuraksha-backend
     ports:
-      - "8080:8080"
+      - "${PORT:-8080}:${PORT:-8080}"
     environment:
-      - NODE_ENV=development
-      - DATABASE_URL=postgresql://postgres:password@db:5432/ridesuraksha
-      - REDIS_URL=redis://redis:6379
-      - ML_API_URL=http://ml-suite:9000
-    depends_on:
-      - db
-      - redis
-    volumes:
-      - ./backend/src:/app/src
+      HOST: "0.0.0.0"
+      PORT: "${PORT:-8080}"
+      SANDBOX_MODE: "true"
+      CORS_ORIGINS: "${CORS_ORIGINS:-http://localhost:3001,http://localhost:3002}"
+      CLERK_JWKS_URL: "${CLERK_JWKS_URL:-}"
+      CLERK_ISSUER: "${CLERK_ISSUER:-}"
+      POLL_INTERVAL_SECS: "${POLL_INTERVAL_SECS:-300}"
     restart: unless-stopped
-
-  ml-suite:
-    build:
-      context: ./backend/Dev_ML_Model
-      dockerfile: Dockerfile
-    container_name: RideSuraksha-ml
-    ports:
-      - "9000:9000"
-    restart: unless-stopped
-
-volumes:
-  pgdata:
-  redisdata:
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:${PORT:-8080}/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -18,22 +18,35 @@ interface DashboardState {
   fraudAlerts: FraudAlert[];
   forecasts: ZoneForecast[];
 
-  // UI state
+  // UI & SSE sync state
   pausedZones: Set<string>;
+  pauseGen: number;
   selectedCity: City | 'ALL';
   socketConnected: boolean;
+  refreshVersion: number;
+  fraudRefreshTick: number;
+  fraudMutationGen: number;
+  insurerBearerToken: string;
   lastUpdated: Date | null;
 
   // Actions
   setReserveHealth: (data: GlobalReserveHealth) => void;
+  setActiveTriggers: (triggers: TriggerEvent[]) => void;
   addTrigger: (trigger: TriggerEvent) => void;
   clearTrigger: (triggerId: string) => void;
+  setFraudAlerts: (alerts: FraudAlert[]) => void;
   addFraudAlert: (alert: FraudAlert) => void;
   resolveFraudAlert: (id: string, resolution: 'approve' | 'reject' | 'investigate') => void;
   setForecasts: (forecasts: ZoneForecast[]) => void;
+  setZonePaused: (zoneId: string, paused: boolean) => void;
+  reconcilePausedZones: (pausedZoneIds: string[], expectedPauseGen: number) => void;
   toggleZonePause: (zoneId: string) => void;
   setSelectedCity: (city: City | 'ALL') => void;
   setSocketConnected: (connected: boolean) => void;
+  bumpRefreshVersion: () => void;
+  bumpFraudRefreshTick: () => void;
+  bumpFraudMutationGen: () => void;
+  setInsurerBearerToken: (token: string) => void;
 
   // Computed
   getZoneStatus: (zoneId: string) => ZoneStatus | undefined;
@@ -50,13 +63,21 @@ export const useDashboardStore = create<DashboardState>()(
       fraudAlerts: [],
       forecasts: [],
       pausedZones: new Set<string>(),
+      pauseGen: 0,
       selectedCity: 'ALL' as City | 'ALL',
       socketConnected: false,
+      refreshVersion: 0,
+      fraudRefreshTick: 0,
+      fraudMutationGen: 0,
+      insurerBearerToken: '',
       lastUpdated: null,
 
       // Actions
       setReserveHealth: (data) =>
         set({ reserveHealth: data, lastUpdated: new Date() }, false, 'setReserveHealth'),
+
+      setActiveTriggers: (triggers) =>
+        set({ activeTriggers: triggers, lastUpdated: new Date() }, false, 'setActiveTriggers'),
 
       addTrigger: (trigger) =>
         set(
@@ -78,6 +99,9 @@ export const useDashboardStore = create<DashboardState>()(
           'clearTrigger'
         ),
 
+      setFraudAlerts: (alerts) =>
+        set({ fraudAlerts: alerts, lastUpdated: new Date() }, false, 'setFraudAlerts'),
+
       addFraudAlert: (alert) =>
         set(
           (state) => ({
@@ -91,7 +115,12 @@ export const useDashboardStore = create<DashboardState>()(
       resolveFraudAlert: (id, resolution) =>
         set(
           (state) => ({
-            fraudAlerts: state.fraudAlerts.filter((f) => f.id !== id),
+            fraudAlerts:
+              resolution === 'investigate'
+                ? state.fraudAlerts.map((f) =>
+                    f.id === id ? { ...f, status: 'INVESTIGATING' } : f
+                  )
+                : state.fraudAlerts.filter((f) => f.id !== id),
             lastUpdated: new Date(),
           }),
           false,
@@ -100,6 +129,30 @@ export const useDashboardStore = create<DashboardState>()(
 
       setForecasts: (forecasts) =>
         set({ forecasts, lastUpdated: new Date() }, false, 'setForecasts'),
+
+      setZonePaused: (zoneId, paused) =>
+        set(
+          (state) => {
+            const next = new Set(state.pausedZones);
+            if (paused) next.add(zoneId);
+            else next.delete(zoneId);
+            return { pausedZones: next, pauseGen: state.pauseGen + 1, lastUpdated: new Date() };
+          },
+          false,
+          'setZonePaused'
+        ),
+
+      reconcilePausedZones: (pausedZoneIds, expectedPauseGen) =>
+        set(
+          (state) => {
+            if (state.pauseGen !== expectedPauseGen) {
+              return state;
+            }
+            return { pausedZones: new Set(pausedZoneIds), lastUpdated: new Date() };
+          },
+          false,
+          'reconcilePausedZones'
+        ),
 
       toggleZonePause: (zoneId) =>
         set(
@@ -110,7 +163,11 @@ export const useDashboardStore = create<DashboardState>()(
             } else {
               newPaused.add(zoneId);
             }
-            return { pausedZones: newPaused, lastUpdated: new Date() };
+            return {
+              pausedZones: newPaused,
+              pauseGen: state.pauseGen + 1,
+              lastUpdated: new Date(),
+            };
           },
           false,
           'toggleZonePause'
@@ -120,6 +177,30 @@ export const useDashboardStore = create<DashboardState>()(
 
       setSocketConnected: (connected) =>
         set({ socketConnected: connected }, false, 'setSocketConnected'),
+
+      bumpRefreshVersion: () =>
+        set(
+          (state) => ({ refreshVersion: state.refreshVersion + 1, lastUpdated: new Date() }),
+          false,
+          'bumpRefreshVersion'
+        ),
+
+      bumpFraudRefreshTick: () =>
+        set(
+          (state) => ({ fraudRefreshTick: state.fraudRefreshTick + 1 }),
+          false,
+          'bumpFraudRefreshTick'
+        ),
+
+      bumpFraudMutationGen: () =>
+        set(
+          (state) => ({ fraudMutationGen: state.fraudMutationGen + 1 }),
+          false,
+          'bumpFraudMutationGen'
+        ),
+
+      setInsurerBearerToken: (token) =>
+        set({ insurerBearerToken: token }, false, 'setInsurerBearerToken'),
 
       // Computed values
       getZoneStatus: (zoneId) => {

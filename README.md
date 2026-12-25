@@ -1,418 +1,123 @@
-# 🛡️ RideSuraksha — Parametric Income Insurance for India's Gig Delivery Workers
+# RideSuraksha
 
-> **Guidewire DEVTrails 2026 | University Hackathon**
-> *When the rain stops Raju from working, RideSuraksha pays — automatically, instantly, no questions asked.*
+**B2B Parametric Risk-Map, Live Weather/AQI Oracle, IRDAI Regulatory Sandbox Simulator, and Bilingual (English / Tamil) Gig-Worker Companion for Chennai's 62 Delivery Corridors.**
 
----
+> **Regulatory Notice:** RideSuraksha v1.0 operates strictly as B2B parametric infrastructure and an **IRDAI Regulatory Sandbox** simulator. It does **not** underwrite retail insurance policies, does **not** collect live retail premiums, and collects **zero** Aadhaar, PAN, or biometric KYC data.
 
-## 🎯 The Problem
-
-India has over 11 million gig delivery workers on platforms like Zomato, Swiggy, and Zepto. These workers operate in an economic razor's edge with average monthly earnings of ₹14,000–₹18,000, savings buffer of ₹4,000–₹6,000, and income lost per major weather disruption of 20-30%.
-
-Traditional insurance products are inaccessible — they require paperwork, bank accounts, fixed salaries, and weeks-long claim processing. When a worker loses a day's income to a flood, they have no recourse.
-
-RideSuraksha solves this with a parametric income insurance product — one where payouts are triggered automatically by verified external disruptions (weather, pollution, civil events), with no claims form, no adjuster, and no waiting period for approval.
-
----
-
-## ✨ What It Does
-
-**RideSuraksha** is a fully automated parametric income insurance platform that protects food delivery workers from income loss caused by external disruptions beyond their control.
-
-### Key Features
-
-- **Zero-Touch Claims**: Payouts trigger automatically when verified disruption events occur
-- **Instant Payouts**: Money hits worker's UPI account within 2-24 hours (tier-dependent)
-- **Weekly Premiums**: Match the cadence of Zomato/Swiggy payout cycles, reduce commitment anxiety, and allow dynamic repricing based on upcoming forecast risk
-- **AI-Powered Pricing**: Dynamic premium adjustment based on zone risk and weather forecasts
-- **Fraud Detection**: Multi-layer validation using GPS, accelerometer, peer clustering, and behavioral analysis
-- **Progressive Web App**: Mobile-optimized experience without Play Store friction
-
----
-
-## 🏗️ Architecture
-
-RideSuraksha is a three-sided platform serving three stakeholders simultaneously:
+## Architecture (Hybrid Rust Core)
 
 ```text
-┌─────────────────────────────────────────────────────────────┐
-│                   RideSuraksha PLATFORM                     │
-│                                                             │
-│  [Worker App]      [Platform Portal]   [Insurer Dashboard]  │
-│  Mobile PWA        Swiggy/Zomato       ShieldLife Admin     │
-│  Enrollment        GPS verification    Premium deduction    │
-│  Coverage view     Premium deduction   Loss ratio analytics │
-│  Instant payout    Order data feed     Fraud detection      │
-│                                                             │
-│                  CORE BACKEND API                           │
-│            Policy • Claims • Premium • Triggers             │
-│                                                             │
-│  [ML Models]      [Trigger Engine]     [Fraud Engine]       │
-│  Dynamic pricing  Parametric APIs      GPS spoof +          │
-│  Pricing Forecast Auto-claim firing    Anomaly Detection    │
-└─────────────────────────────────────────────────────────────┘
+[apps/app-dashboard]                       [apps/user-dashboard]
+B2B Insurer Risk-Map & IRDAI Sandbox       Bilingual EN/TA Worker Companion
+Next.js 16.5 / React 19.3 / Leaflet        Next.js 16.5 / Clerk 7 / Convex 1.52
+62 Chennai Zones + Scenario Simulator      Zero-PII Tokenized Onboarding + Alerts
+        \                                        /
+         \--- HTTPS + Clerk RS256 JWT + SSE ----/
+                           |
+                           v
+           [services/oracle-rs (Rust 1.97)]
+           Single ~3 MB release binary (~18 MB RAM)
+           - #![forbid(unsafe_code)], Axum 0.8, Tokio, Reqwest (rustls)
+           - Keyless live Open-Meteo Weather + US AQI batch oracle (62 zones)
+           - Deterministic parametric triggers (Rain / Heat / AQI / Flood / Civil)
+           - Deterministic actuarial pricing, 72h hazard forecast & reserve model
+           - Exact-parity anti-spoofing rules (ERR_01..ERR_04 + Haversine)
+           - Strict Clerk RS256 JWKS auth + RBAC (INSURER / ADMIN / WORKER)
+           - One-way Server-Sent Events (/api/v1/stream), per-IP rate limits,
+             idempotent sandbox payout ledger & forward-only SQL migrations
 ```
 
----
+### What Replaced Legacy Bloat in v1.0
+- Replaced the broken Express/Socket.io backend (duplicate non-compiling `payments.ts`, nonexistent Prisma `payoutService.ts`, 10-char `mock-insurer-token-12345` bypass, 4 conflicting ports) and the 4-process TensorFlow + PyTorch + Flask + FastAPI container (which OOMed Render's 512 MB free tier with dummy bootstrap weights) with one lean **Rust 1.97** service (`services/oracle-rs/`).
+- Removed duplicate `apps/web`, empty `packages/ui`, committed 75 KB `build-error.txt`, and raw `aadhar` / PAN / selfie storage from `convex/schema.ts` and onboarding.
+- Unified all API calls onto a single `NEXT_PUBLIC_ORACLE_API_URL` and a single configurable `PORT`.
 
-## 💰 Premium Structure
+## Chennai 62-Zone Taxonomy
 
-Weekly premiums are structured across three zone risk tiers based on historical disruption data:
+- **18 Red Zones (Priority 1):** High waterlogging and coastal scrutiny (`CH-RED-01` Sholinganallur through `CH-RED-18` Perambur).
+- **28 Orange Zones (Priority 2):** Standard parametric monitoring (`CH-ORG-01` Velachery through `CH-ORG-28` Adyar).
+- **16 Green Zones (Priority 3):** Fast-track lower baseline corridors (`CH-GRN-01` Nungambakkam through `CH-GRN-16` Santhome).
 
-| Zone Risk Tier | Base Weekly Premium | Max Weekly Payout | Monthly Event Cap |
-| --- | --- | --- | --- |
-| **Low Risk** | ₹89 | ₹900 | 3 events |
-| **Medium Risk** | ₹110 | ₹900 | 3 events |
-| **High Risk** | ₹130 | ₹900 | 3 events |
+## Oracle API Endpoints (`services/oracle-rs`)
 
-- **Waiting Period**: 3 days from enrollment before first claim eligibility (anti-adverse selection).
-- **Monthly Event Cap**: Maximum 3 payouts per calendar month per worker.
-- **Auto-Collection**: Deducted from platform (Zomato/Swiggy) earnings every Friday.
+### Public Read-Only Endpoints (Rate-Limited, Keyless Open-Meteo)
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/health` | Public read/service liveness (always HTTP 200 so public risk-map traffic stays up even if control ledger fences), uptime, 62-zone status, `ledger_healthy`, `journal_bytes` |
+| `GET` | `/health/control` | Control-ledger fence status (HTTP 200 when unfenced; HTTP 503 `fenced` if an uncertain commit could not be rolled back; monitor protected mutation 5xx rates separately for transient/rolled-back disk write errors) |
+| `GET` | `/api/v1/zones` | All 62 Chennai zones with live Open-Meteo weather + US AQI (`?tier=red\|orange\|green`) |
+| `GET` | `/api/v1/zones/{id}` | Single zone snapshot by ID or locality name |
+| `GET` | `/api/v1/triggers` | Trigger gauges and recent live/sandbox parametric events |
+| `GET` | `/api/v1/reserves/global` | Global & Chennai corridor sandbox solvency and reserve health |
+| `GET` | `/api/v1/forecast/72hr` | All 62 Chennai corridor hazard projections over the next 72 hours from Open-Meteo |
+| `GET` | `/api/v1/analytics/loss-ratio` | 30-day deterministic loss-ratio telemetry |
+| `POST` | `/api/v1/pricing/quote` | Deterministic actuarial premium quote (sandbox estimate) |
+| `POST` | `/api/v1/fraud/evaluate` | Anti-spoofing rule evaluator (`ERR_01`..`ERR_04` + Haversine distance) |
+| `GET` | `/api/v1/stream` | One-way public SSE telemetry stream (`oracle:connected`, `oracle:poll`, `trigger:fired`, anonymous `zone:status`) |
 
----
+### Protected Insurer / Admin Mutations (Clerk RS256 Bearer JWT + `INSURER`/`ADMIN` Role Required)
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/v1/simulation/trigger` | Fire an audited IRDAI sandbox trigger and broadcast over SSE |
+| `POST` | `/api/v1/oracle/poll` | Trigger an immediate 62-zone Open-Meteo refresh |
+| `PATCH` | `/api/v1/zones/{id}/pause` | Pause new corridor issuances (circuit breaker) |
+| `PATCH` | `/api/v1/zones/{id}/resume` | Resume corridor issuances |
+| `GET` | `/api/v1/fraud/queue` | View flagged claims awaiting insurer review |
+| `PATCH` | `/api/v1/fraud/{id}/resolve` | Approve, hold, or reject a flagged claim |
+| `POST` | `/api/v1/sandbox/payouts` | Idempotent sandbox payout disbursement (`idempotency_key` required) |
+| `GET` | `/api/v1/audit` | Append-only audit trail |
 
-## ⚡ Parametric Triggers
+## Local Quickstart
 
-The 5 Parametric Triggers:
+### 1. Run the Rust Oracle
+```bash
+cd services/oracle-rs
+cargo test
+PORT=8080 cargo run --release
+```
+Open-Meteo weather and air-quality polling requires **zero API keys**. Set both `CLERK_JWKS_URL` and `CLERK_ISSUER` to enable authenticated insurer/admin mutations (mutations fail closed with `401 Unauthorized` when either is unset). Accepted application role claims for `INSURER` / `ADMIN` access are `role`, `public_metadata.role`, and `metadata.role`; organization-scoped claims (`org_role` and Clerk v2 `o.rol`) are accepted **only** when the token's organization ID (`org_id` / `o.id`) is listed in `CLERK_ALLOWED_ORG_IDS`.
 
-| # | Trigger | Data Source | Threshold | Payout |
-| --- | --- | --- | --- | --- |
-| 1 | Heavy Rainfall | OpenWeatherMap API | >50mm in 3hrs in worker's GPS zone | ₹800 |
-| 2 | Air Quality Crisis | AQICN / OpenAQ API | AQI > 300 (Hazardous) sustained 4hrs | ₹600 |
-| 3 | Flood Zone Alert | IMD Flood Warning API / Mock | Official flood alert in district | ₹800 |
-| 4 | Civil Disruption | Mock curfew/bandh JSON feed | Section 144 or declared shutdown | ₹700 |
-| 5 | Extreme Heat Index | OpenWeatherMap | Feels-like temp > 45°C, 3hrs in peak | ₹500 |
+State durability and proxy settings:
+- `STATE_DIR` (default `./data`, `/data` in Docker): atomic fsynced append-only JSONL journal (`journal.jsonl`) committing each protected control mutation (sandbox payout, corridor pause, fraud decision, or manual operator trigger/poll) together with its non-evicting audit entry in a single crash-recoverable record. Automatic 300s background weather polling does not append to `journal.jsonl`, decoupling live Open-Meteo risk-map/trigger feeds from control-journal disk capacity. On startup, the Oracle verifies write+fsync permissions on `STATE_DIR`, durably initializes and directory-syncs `journal.jsonl` on fresh disks, checks append permissions on `journal.jsonl`, streams replay line-by-line (O(1) line buffer RAM; `AuditOnly` history is not retained in RAM), rolls back or fences uncertain commits so live memory never diverges from disk (reporting `status: "degraded_control_ledger"` / `ledger_healthy: false` on `GET /health` while keeping public reads up, and HTTP 503 on `GET /health/control`), and migrates legacy three-file ledgers (`payouts.jsonl`, `ops.jsonl`, `audit.jsonl`) with durable directory-synced provenance (`.journal-migration-manifest.json`) so interrupted migrations resume automatically while unrelated mixed state fails closed. Audit pagination snapshots the immutable `clean_len` boundary and scans backward lock-free in 8 KiB chunks so large-offset reads never block concurrent commits.
+- `TRUST_PROXY=true` + `TRUSTED_PROXY_HOPS=1`: walks `X-Forwarded-For` from the right so spoofed client headers cannot bypass per-IP rate limits.
 
-Eligibility Check (all 3 must pass for auto-payout): Worker GPS was verified in the trigger zone at alert time (platform data), Worker's order flow on platform dropped ≥ 80% during disruption window, Waiting period passed + monthly cap not exceeded
-
----
-
-## 🤖 AI/ML Integration
-
-### 6.1 Dynamic Premium Pricing (Phase 2)
-
-Model: Gradient Boosted Regressor (XGBoost)
-
-Features: Historical rainfall/AQI/flood frequency per pin-code (last 3 years), Season flag (monsoon / summer / winter), Worker's zone (derived from GPS cluster), Day-of-week order volume baseline
-
-Output: Zone risk score (0-1) → mapped to premium tier (₹89 / ₹110 / ₹130)
-
-Training Data: IMD historical weather records (public), OpenWeatherMap historical API, mock order volume data.
-
-### 6.2 Fraud Detection Engine (Phase 3)
-
-Rule-Based Layer (fast, real-time): GPS cluster density: >20 workers within 100m radius claiming simultaneously → flag, Claim velocity: Worker with <5 orders/week claiming income loss → flag, Device fingerprint: Multiple accounts from same device → flag
-
-ML Layer (async, pattern learning): Isolation Forest on claim feature vectors (GPS spread, order drop %, timing), Anomaly score 0-100 → above 75: hold for review, above 90: auto-reject + alert
-
-False Positive Protection: Genuine mass disruptions (actual flood) will show GPS variance across a wide zone. Fraud rings show GPS clustering. The distinguishing signal is spatial spread, not count.
-
-### 6.3 Predictive Claims Forecast (Phase 3)
-
-Model: LSTM time-series on weather forecast + historical claim patterns
-
-Output: "Expected claims in next 72 hours: ₹6.8L across 3 zones"
-
-Used by: Insurer dashboard — reserve adequacy warning system
-
----
-
-## 🛠️ Tech Stack
-
-### Frontend
-
-| Layer | Technology | Reason |
-| --- | --- | --- |
-| Framework | Next.js + React + TypeScript | Single repo for all 3 portals, SSR for performance, type safety |
-| Styling | TailwindCSS + shadcn/ui | Rapid UI development, consistent design system |
-| Charts | Recharts + D3.js | Insurer dashboard visualizations, reserve monitoring |
-| State | Zustand | Lightweight, no boilerplate |
-| Maps | Leaflet.js | GPS zone visualization, fraud heatmap |
-
-### Backend
-
-| Layer | Technology | Reason |
-| --- | --- | --- |
-| API Server | Node.js + Express | Fast development, JSON-native |
-| Real-time | Socket.io | Live trigger alerts to insurer dashboard |
-| Scheduling | Node-cron | Weekly premium calculations, trigger polling |
-| Auth | JWT + bcrypt | Secure multi-role access (insurer/worker) |
-| Database | PostgreSQL + TimescaleDB | Relational data + time-series trigger events |
-| Cache | Redis | API rate limit, trigger dedup, session management |
-
-### ML/AI
-
-| Component | Technology | Purpose |
-| --- | --- | --- |
-| ML Framework | Python + scikit-learn + XGBoost | Premium calculation + fraud detection |
-| Time Series | TensorFlow + LSTM | Reserve forecasting model |
-| Anomaly Detection | Isolation Forest | Fraud scoring engine |
-| Model Serving | FastAPI | REST API bridge to Node.js backend |
-| Data Processing | Pandas + NumPy | Feature engineering pipeline |
-
-### External APIs
-
-| API | Purpose | Cost |
-| --- | --- | --- |
-| OpenWeatherMap | Rain + heat triggers | Free tier (1000 calls/day) |
-| IMD API | Rainfall, temperature, Red Alert data | Free (government) |
-| CPCB API | AQI data | Free (government) |
-| Google Maps Traffic API | Waterlogging detection | Free tier |
-| Razorpay Test Mode | Payment simulation | Free sandbox |
-
-### Infrastructure
-
-| Component | Technology |
-| --- | --- |
-| Hosting | Vercel (frontend) + Render (backend + DB) |
-| Containerization | Docker + Docker Compose |
-| CI/CD | GitHub Actions |
-| Version Control | GitHub |
-
----
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-- Node.js 18+
-- Python 3.10+
-- PostgreSQL 15+ (or Supabase account)
-- Redis (or Upstash account)
-
-### Installation
+### 2. Run the Web Portals
+Before starting `apps/user-dashboard`, configure its required Clerk and Convex environment variables in `apps/user-dashboard/.env.local`:
+```bash
+NEXT_PUBLIC_ORACLE_API_URL=http://localhost:8080
+NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
+CLERK_SECRET_KEY=sk_test_...
+NEXT_PUBLIC_CONVEX_URL=https://<your-deployment>.convex.cloud
+```
+For `apps/app-dashboard`, set `NEXT_PUBLIC_ORACLE_API_URL=http://localhost:8080` (optional; keyless Open-Meteo fallback keeps the 62-zone map live without it).
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/devtrials.git
-cd RideSuraksha
-
-# Install frontend dependencies
-cd frontend
-npm install
-
-# Install backend dependencies
-cd ../backend
-npm install
-
-# Install ML dependencies
-cd ../ml
-pip install -r requirements.txt
-
-# Set up environment variables
-cp .env.example .env
-# Edit .env with your API keys
-
-# Run database migrations
-npm run db:migrate
-
-# Start development servers
-npm run dev
+pnpm install
+# B2B Insurer Risk-Map & IRDAI Sandbox Console (http://localhost:3001)
+pnpm dev:insurer
+# Bilingual EN/TA Worker Companion (http://localhost:3002)
+pnpm dev:worker
 ```
 
-### Environment Variables
-
-```env
-# Database
-DATABASE_URL=postgresql://...
-REDIS_URL=redis://...
-
-# External APIs
-OPENWEATHER_API_KEY=your_key_here
-AQICN_API_KEY=your_key_here
-
-# Payment
-RAZORPAY_KEY_ID=your_test_key
-RAZORPAY_KEY_SECRET=your_test_secret
-
-# ML Service
-ML_API_URL=http://localhost:8000
-```
-
----
-
-### Repository Structure
-
-```text
-RideSuraksha/
-├── apps/
-│   ├── worker-app/          # Next.js — Worker PWA
-│   ├── platform-portal/     # Next.js — Swiggy/Zomato view
-│   └── insurer-dashboard/   # Next.js — ShieldLife admin
-├── packages/
-│   ├── ui/                  # Shared components
-│   └── types/               # Shared TypeScript types
-├── backend/
-│   ├── api/                 # FastAPI core backend
-│   ├── ml/                  # ML models + training scripts
-│   └── triggers/            # Parametric trigger engine
-├── supabase/
-│   ├── migrations/          # DB schema
-│   └── functions/           # Edge functions
-├── mock-data/               # Simulated GPS, order, weather data
-└── README.md
-```
-
----
-
-## 🎯 Core Workflows
-
-### Worker Enrollment Flow
-
-```text
-1. Worker opens Zomato partner app → sees RideSuraksha banner
-2. Taps "Protect my earnings" → redirected to RideSuraksha PWA
-3. Tamil-language onboarding — 3 screens, 2 min 45 sec avg
-4. Selects weekly plan (₹99 – ₹130 based on zone risk)
-5. Confirms auto-deduction from weekly Zomato payout (Fridays)
-6. 3-day waiting period begins (anti-adverse-selection)
-7. Coverage active — worker receives SMS + WhatsApp confirmation
-```
-
-### Disruption Event Flow
-
-```text
-1. ML / OpenWeatherMap API detects rainfall > 60mm/hr in Tambaram
-2. Trigger Engine flags: ZONE_TAMBARAM_RAIN_ALERT
-3. Platform Portal confirms: Raju was GPS-active in zone at trigger time,
-   order flow dropped to 0 for 4+ consecutive hours
-4. 3-day waiting period passed ✓ [Monthly cap: 1/3 events used ✓]
-5. Claim auto-approved — no form, no phone call
-6. ₹800 credited to Raju's UPI within 90 minutes
-7. Raju receives SMS in Tamil: "RideSuraksha ge ₹800 credit pannachi 🛡️"
-```
-
-### Insurer Monitoring Flow
-
-```text
-1. Real-time dashboard shows: 847 active policies, Chennai zone RED
-2. AI forecast: 36.8L in claims expected next 72 hours (monsoon window)
-3. Current reserve balance: ₹22.4L — SAFE (3.3× coverage ratio)
-4. System auto-alerts reinsurance partner if reserve drops below 2×
-5. Admin can pause new policy issuance in flagged zones — one click
-```
-
----
-
-## 🧪 Testing & Development
-
-### Run Tests
-
+### 3. Verification Commands
 ```bash
-# Frontend tests
-cd frontend
-npm test
+# Rust checks
+cd services/oracle-rs && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 
-# Backend tests
-cd backend
-npm test
-
-# ML model tests
-cd ml
-pytest
-
-# Integration tests
-npm run test:integration
+# Web portals (typecheck, lint, unit tests, production build)
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
 ```
 
-### Mock Data Generation
-
-```bash
-# Generate 100 mock workers across 3 cities
-npm run mock:workers
-
-# Simulate weather disruption event
-npm run mock:trigger -- --type=rainfall --zone=chennai --intensity=high
-```
-
----
-
-## 🎨 Design Philosophy
-
-### Decision: Progressive Web App (PWA) via Next.js
-
-Rationale: Raju already has the Zomato partner app — we embed RideSuraksha as a linked PWA, not a separate native app download. PWA works on Android without Play Store approval delays. Single codebase serves worker (mobile-first), platform admin (tablet/desktop), and insurer (desktop). Offline-capable: worker can view coverage status without internet. For Phase 2/3: if native features are needed (push notifications), Next.js PWA supports them.
-
----
-
-## 📊 Business Model
-
-### Revenue Model
-
-Based on document data:
-
-- Premium collected per worker/week: ₹110 (avg)
-- Expected claims rate: ~18% of worker-weeks
-- Avg payout per claim: ₹750
-- Loss ratio target: 63% (industry healthy = 60-65%)
-- Break-even portfolio size: ~2,500 active workers
-
-### Unit Economics (per 1,000 workers, per month)
-
-| Item | Amount |
-| --- | --- |
-| Premiums collected | ₹4,40,000 |
-| Expected claims (18%) | ₹2,70,000 |
-| Operating costs (est.) | ₹60,000 |
-| **Net margin** | **₹1,10,000 (25%)** |
-
-### Risk Controls
-
-- 3-day waiting period eliminates opportunistic sign-up at forecast
-- 3-event monthly cap limits catastrophic monsoon season exposure
-- Zone-based pause: new issuances auto-halt in RED zones
-- Reinsurance trigger alerts when reserve ratio drops below 2×
-
----
-
-## 🗺️ Roadmap
-
-### Phase 1 (March 4-20): Ideation & Foundation
-
-- [x] Problem definition and persona research
-- [x] Solution architecture design
-- [x] README.md (this document)
-- [ ] GitHub repository setup
-- [ ] 2-minute strategy video
-
-### Phase 2 (March 21 - April 4): Automation & Protection
-
-- [ ] Worker registration flow (Tamil language UI)
-- [ ] Dynamic premium calculator (ML model v1)
-- [ ] 3-5 live parametric trigger integrations
-- [ ] Zero-touch claim processing pipeline
-- [ ] Basic insurer dashboard (policy count, active claims)
-- [ ] 2-minute demo video
-
-### Phase 3 (April 5-17): Scale & Optimise
-
-- [ ] Advanced fraud detection (GPS spoof + Isolation Forest)
-- [ ] Razorpay test mode — instant payout simulation
-- [ ] Full insurer dashboard (loss ratio, 72hr forecast, reserve monitor)
-- [ ] Worker dashboard (earnings protected, coverage history)
-- [ ] 5-minute final demo video
-- [ ] Pitch deck (PDF)
-
----
-
-## 👥 Team
-
-### DEVTrails 2026 — RideSuraksha
-
-Built with the belief that a delivery worker's income deserves the same protection as a corporate executive's salary.
-
----
-
-## 📄 License
-
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/SrivarsanK/devtrials?tab=MIT-1-ov-file#readme)
-
----
-
-## 🛡️ Disclaimer
-
-RideSuraksha is a hackathon prototype. Insurance products in production would require IRDAI regulatory approval, actuarial certification, and platform partnership agreements.
-
----
-
-**RideSuraksha — Because every delivery partner deserves a safety net.**
+## Deployment
+- **Rust Oracle:** Deploy `services/oracle-rs/Dockerfile` via `render.yaml` on Render **Starter** (`plan: starter`) with the declared 1 GB Render Persistent Disk mounted at `STATE_DIR=/data` so `journal.jsonl` survives restarts and redeploys. Ensure the runtime user (`appuser`) has write permissions on both `/data` and any pre-existing `/data/journal.jsonl` (startup explicitly probes directory write+fsync AND existing-journal append access, failing closed on permission errors). Upgrading from earlier three-file ledgers (`payouts.jsonl`, `ops.jsonl`, `audit.jsonl`) runs a provenance-verified atomic migration into `journal.jsonl` that automatically resumes archival if interrupted; take a backup of `STATE_DIR` before upgrading. Configure `CORS_ORIGINS`, `CLERK_JWKS_URL`, `CLERK_ISSUER`, `CLERK_ALLOWED_ORG_IDS` (if using Clerk org roles), and `TRUSTED_PROXY_HOPS` matching your ingress proxy chain. (For ephemeral stateless demo instances without persistent disk storage, set `STATE_DIR=memory` explicitly.)
+- **Journal Capacity, Cold Backup & Retention Procedure:** Scheduled background Open-Meteo polls do not write to `journal.jsonl`, so steady-state disk growth is bounded strictly to authenticated insurer/admin control mutations and unique payout keys, and `GET /api/v1/audit` streams backward lock-free from a verified `clean_len` snapshot in 8 KiB chunks (O(offset + limit)). Monitor `journal_bytes` via `GET /health`, control-ledger fence status via `GET /health/control` (HTTP 200 unfenced, HTTP 503 fenced; `GET /health` stays HTTP 200 so Render never withdraws public weather/SSE reads), and HTTP 5xx rates on protected mutation routes separately to detect transient or rolled-back disk write errors that do not latch the fence.
+  - **Cold Backup (Drain-Safe):** Stop the Oracle container completely and wait for the process to exit cleanly (ensuring all in-flight writes drain before touching disk; never copy while the process is still running or merely paused at ingress), copy `/data/journal.jsonl` to cold object storage (S3/R2/GCS), verify `appuser` owns `/data` and `/data/journal.jsonl`, and restart.
+  - **Audit & Payout Retention Boundary:** Keep the full non-evicting audit history (including `audit_only` entries) and **every** `sandbox_payout` record (with its `idempotency_key` and full payload, plus all `zone_pause` and `fraud_resolution` transitions) intact in the active `/data/journal.jsonl` so `GET /api/v1/audit` and payout idempotency/conflict checks never lose historical evidence or keys. Do not strip audit-only entries or drop payout keys during maintenance.
+  - **Sizing & RAM/Disk Growth Plan:** Startup streams `journal.jsonl` line-by-line with an O(1) line buffer so `AuditOnly` and superseded records do not accumulate in RAM during replay, while every unique `sandbox_payout` record remains resident in `OracleStore` (~400-500 bytes in RAM and on disk per unique key) alongside ~18 MB base service RSS. On Render Starter (512 MB RAM, 1 GB disk), plan for a conservative threshold of **<= 150,000 unique payout keys (~75 MB RAM) and <= 250 MB total journal size** so restart replay and runtime headroom stay comfortably inside 512 MB RAM, and upgrade both compute RAM and disk capacity before approaching either limit. Note: `services/oracle-rs/migrations/0001_initial.sql` is a forward-only SQL reference schema only; `DurableLedger` currently persists exclusively to `STATE_DIR/journal.jsonl`, so moving sustained multi-year high-volume deployments to PostgreSQL requires implementing a PostgreSQL `DurableLedger` backend and a dedicated journal-to-SQL import tool.
+- **Convex Staged Migration (Existing Deployments):** Fresh deployments can push `convex/schema.ts` directly. Pre-existing Convex deployments containing legacy onboarding/KYC documents must follow the two-stage cursor-paginated migration runbook in `docs/CONVEX-STAGED-MIGRATION.md` (publishing `migrations.ts` under an intermediate compatible schema first, paginating `migrations:stripLegacyUserFields --prod` and `migrations:verifyLegacyCleanupComplete --prod` to completion, then deploying the tightened schema).
+- **Web Portals:** Deploy `apps/app-dashboard` and `apps/user-dashboard` independently on Vercel Hobby:
+  - `apps/app-dashboard`: set `NEXT_PUBLIC_ORACLE_API_URL` (keyless Open-Meteo fallback also works for standalone map previews).
+  - `apps/user-dashboard`: set `NEXT_PUBLIC_ORACLE_API_URL`, `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, and your real `NEXT_PUBLIC_CONVEX_URL` deployment URL. **Browser Ledger Cutover Note:** v1.0 stores local sandbox simulation receipts under worker-scoped keys (`RideSuraksha_filed_claims_<clerkUserId>`) and intentionally does not auto-assign unowned pre-v1.0 origin-wide `RideSuraksha_filed_claims` entries to the next signed-in user on shared browsers; returning workers on browsers with legacy entries see a localized cutover notice in History with a one-click clear option.

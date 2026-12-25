@@ -1,69 +1,49 @@
 # ============================================================
-# RideSuraksha — Render Blueprint (render.yaml)
-# Deploys: Node.js Core API + Python ML Suite
-# Docs: https://render.com/docs/blueprint-spec
+# RideSuraksha -- Render Blueprint (render.yaml)
+# Deploys the single lean Rust 1.97 Oracle API (~18 MB RAM)
+# with a Render Persistent Disk mounted at /data so the
+# atomic append-only JSONL journal survives restarts and redeploys.
 # ============================================================
 
 services:
-  # ── 1. Node.js Core API (Express + Socket.IO) ──────────────
   - type: web
-    name: ridesuraksha-api
-    runtime: node
-    rootDir: backend
-    plan: free
-    buildCommand: "npm install && npm run build"
-    startCommand: "npm start"
-    envVars:
-      - key: NODE_ENV
-        value: production
-      - key: PORT
-        value: 10000
-      # Database (Neon Postgres) — set in Render Dashboard for security
-      - key: DATABASE_URL
-        sync: false
-      # JWT Secret — set in Render Dashboard
-      - key: JWT_SECRET
-        sync: false
-      # Clerk — set in Render Dashboard
-      - key: CLERK_SECRET_KEY
-        sync: false
-      # Weather APIs — set in Render Dashboard
-      - key: OPENWEATHER_API_KEY
-        sync: false
-      - key: AQICN_API_KEY
-        sync: false
-      - key: ACCUWEATHER_API_KEY
-        sync: false
-      # PhonePe — set in Render Dashboard
-      - key: PHONEPE_CLIENT_ID
-        sync: false
-      - key: PHONEPE_CLIENT_SECRET
-        sync: false
-      - key: PHONEPE_CLIENT_VERSION
-        sync: false
-      - key: PHONEPE_BASE_URL
-        sync: false
-      - key: PHONEPE_REDIRECT_URL
-        sync: false
-      - key: PHONEPE_CALLBACK_URL
-        sync: false
-      # ML Suite URL — points to the second service below
-      - key: ML_API_URL
-        fromService:
-          name: ridesuraksha-ml-suite
-          type: web
-          property: hostport
-          envVarKey: RENDER_ML_HOSTPORT
-
-  # ── 2. Python ML Suite (FastAPI Gateway + Sub-services) ────
-  - type: web
-    name: ridesuraksha-ml-suite
+    name: ridesuraksha-oracle
     runtime: docker
-    rootDir: backend/Dev_ML_Model
+    rootDir: services/oracle-rs
     dockerfilePath: ./Dockerfile
-    plan: free
+    plan: starter
+    healthCheckPath: /health
+    disk:
+      name: ridesuraksha-oracle-ledger
+      mountPath: /data
+      sizeGB: 1
     envVars:
+      - key: HOST
+        value: "0.0.0.0"
       - key: PORT
-        value: 9000
-      - key: PYTHONUNBUFFERED
-        value: 1
+        value: "8080"
+      - key: SANDBOX_MODE
+        value: "true"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: STATE_DIR
+        value: "/data"
+      - key: POLL_INTERVAL_SECS
+        value: "300"
+      - key: RATE_LIMIT_READ_RPM
+        value: "120"
+      - key: RATE_LIMIT_WRITE_RPM
+        value: "30"
+      # Set explicit comma-separated frontend origins in Render Dashboard (never '*')
+      - key: CORS_ORIGINS
+        sync: false
+      # Clerk RS256 JWKS verification for protected insurer/admin mutations
+      - key: CLERK_JWKS_URL
+        sync: false
+      - key: CLERK_ISSUER
+        sync: false
+      # Comma-separated approved Clerk organization IDs for org-scoped INSURER/ADMIN claims
+      - key: CLERK_ALLOWED_ORG_IDS
+        sync: false

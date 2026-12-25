@@ -5,18 +5,18 @@ import React from "react";
 import { ArrowRight, Zap, ShieldCheck, MapPin, Activity, TrendingUp, BarChart3, PlayCircle, Globe, ChevronRight, Sparkles, ShieldAlert, Cpu } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { animate, stagger, createTimeline } from "animejs";
+import { stagger, createTimeline } from "animejs";
 import dynamic from "next/dynamic";
 
 // Dynamically import 3D component to ensure it only renders on client
 const HeroShield = dynamic(() => import("@/components/HeroShield"), { ssr: false });
 
 export default function HomePage() {
-  const [isMounted, setIsMounted] = React.useState(false);
-
-  React.useEffect(() => {
-    setIsMounted(true);
-  }, []);
+  const isMounted = React.useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
 
   React.useEffect(() => {
     if (!isMounted) return;
@@ -126,7 +126,7 @@ export default function HomePage() {
             <div className="space-y-12 anime-hero-content w-full">
               <div className="inline-flex items-center gap-2.5 glass rounded-full px-5 py-2 text-[10px] font-bold uppercase tracking-[0.1em] text-secondary opacity-0 self-start">
                 <Sparkles size={14} className="text-secondary animate-pulse" />
-                <span>Institutional Risk Protocol v4.2</span>
+                <span>B2B Parametric Risk Oracle · IRDAI Sandbox</span>
               </div>
 
               <div className="space-y-8 opacity-0 relative">
@@ -141,9 +141,8 @@ export default function HomePage() {
                 </h1>
               </div>
 
-              <p className="max-w-xl text-base md:text-lg text-white/70 leading-relaxed border-l-2 border-secondary/40 pl-8 py-3 opacity-0 backdrop-blur-sm bg-white/[0.02] rounded-r-2xl">
-                Advanced parametric infrastructure for ShieldLife General Insurance. 
-                Full-spectrum solvency oracles providing <span className="text-white font-bold text-shadow-glow">instant liquidity protection</span> across global risk nodes.
+              <p className="max-w-xl text-base md:text-lg text-white/70 leading-relaxed border border-secondary/25 px-6 py-4 opacity-0 backdrop-blur-sm bg-white/[0.02] rounded-2xl">
+                B2B parametric risk-map, live Open-Meteo weather &amp; AQI oracle, and IRDAI Regulatory Sandbox simulator across <span className="text-white font-bold text-shadow-glow">62 Chennai gig-delivery corridors</span>.
               </p>
 
               <div className="flex flex-row items-center gap-3 md:gap-6 pt-6 opacity-0">
@@ -153,12 +152,12 @@ export default function HomePage() {
                     <ArrowRight className="size-4 sm:size-5" />
                   </Button>
                 </Link>
-                <Link href="#" className="flex-1 sm:flex-none">
+                <Link href="/simulator" className="flex-1 sm:flex-none">
                   <Button variant="ghost" size="lg" className="w-full sm:w-auto rounded-xl sm:rounded-2xl font-bold uppercase h-12 sm:h-16 px-4 sm:px-10 text-[10px] sm:text-sm hover:bg-primary/10 hover:text-primary transition-all flex items-center justify-center gap-2 sm:gap-4 group border border-white/5 backdrop-blur-md">
                     <div className="size-6 sm:size-10 rounded-full glass flex items-center justify-center group-hover:neon-primary transition-all shadow-inner">
                       <PlayCircle className="size-4 sm:size-6 text-primary fill-current" />
                     </div>
-                    The Oracle
+                    IRDAI Sandbox
                   </Button>
                 </Link>
               </div>
@@ -277,19 +276,21 @@ export default function HomePage() {
               Underwriting at <br /> <span className="text-primary italic">Web-Scale</span>
             </h2>
             <p className="text-sm sm:text-base text-white/60 leading-relaxed font-medium max-w-lg">
-              RideSuraksha manages over $420M in dynamic capital pools, serving as the parametric liquidity backbone for the gig workforce ecosystem.
+              Powered by a single-binary Rust 1.97 oracle ingesting keyless live Open-Meteo weather and AQI telemetry across 62 Chennai Red, Orange, and Green zones with Clerk RS256 RBAC.
             </p>
-            <Button className="h-14 px-10 rounded-xl bg-primary hover:bg-primary/90 text-white font-black uppercase shadow-[0_10px_30px_rgba(255,70,37,0.3)] border-none transition-all hover:scale-105 active:scale-95 w-full sm:w-auto flex items-center justify-center gap-3">
-              Institutional Deck <MapPin size={18} />
-            </Button>
+            <Link href="/dashboard/risk-map">
+              <Button className="h-14 px-10 rounded-xl bg-primary hover:bg-primary/90 text-white font-black uppercase shadow-[0_10px_30px_rgba(255,70,37,0.3)] border-none transition-all hover:scale-105 active:scale-95 w-full sm:w-auto flex items-center justify-center gap-3">
+                Explore 62-Zone Map <MapPin size={18} />
+              </Button>
+            </Link>
           </div>
 
           <div className="grid grid-cols-2 gap-4 sm:gap-6 w-full lg:w-auto relative z-10">
             {[
-              { label: "TVL Managed", val: "$420M", color: "text-primary" },
-              { label: "Safety Nodes", val: "1,240", color: "text-white" },
-              { label: "Oracle Sync", val: "120ms", color: "text-secondary" },
-              { label: "Capital Flow", val: "99.9%", color: "text-white" },
+              { label: "Chennai Zones", val: "62", color: "text-primary" },
+              { label: "Rust RAM Footprint", val: "~18MB", color: "text-white" },
+              { label: "Risk Tiers", val: "3", color: "text-secondary" },
+              { label: "Aadhaar / PAN", val: "None", color: "text-white" },
             ].map((stat, i) => (
               <div key={i} className="p-8 rounded-[2rem] glass-strong border border-white/5 hover:border-white/20 transition-all duration-500 flex flex-col justify-center items-center lg:items-start min-w-[200px] relative group/stat overflow-hidden">
                 <div className="absolute inset-0 bg-gradient-to-br from-white/5 to-transparent opacity-0 group-hover/stat:opacity-100 transition-opacity" />
@@ -337,7 +338,7 @@ export default function HomePage() {
           </div>
 
           <div className="flex flex-col md:flex-row justify-between items-center py-10 border-t border-white/5 gap-6">
-            <span className="text-[9px] font-bold uppercase tracking-widest text-muted-foreground opacity-40">© 2026 ShieldLife General Insurance. All Rights Reserved.</span>
+            <span className="text-[9px] font-bold uppercase tracking-widest text-muted-foreground opacity-60">RideSuraksha B2B Parametric Oracle · IRDAI Regulatory Sandbox Demo (Not an IRDAI-licensed retail insurer)</span>
             <div className="flex items-center gap-6">
               <span className="text-[9px] font-bold uppercase tracking-widest px-3 py-1 glass rounded-full text-success border border-success/20 neon-success">Oracle Status: Synchronized</span>
               <div className="flex gap-5">

@@ -39,7 +39,7 @@ export default function ZonesPage() {
           </div>
           <div className="flex items-center gap-2">
              <MapPin className="size-4 text-primary" />
-             <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">3 Cities • 15 Micro-Zones</span>
+             <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Chennai · 62 Corridors (18 Red / 28 Orange / 16 Green)</span>
           </div>
         </div>
 

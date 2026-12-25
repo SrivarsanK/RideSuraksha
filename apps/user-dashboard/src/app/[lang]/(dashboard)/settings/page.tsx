@@ -25,6 +25,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter, DialogClose
 } from "@/components/ui/dialog";
 import { toast } from "sonner";
+import { getWorkerPremiumStorageKey } from "@/lib/api";
 
 export default function SettingsPage() {
   const { language, setLanguage } = useLanguage();
@@ -37,8 +38,18 @@ export default function SettingsPage() {
   const [zoneToRemove, setZoneToRemove] = useState<string | null>(null);
   const [newSelectedZone, setNewSelectedZone] = useState<string | null>(null);
 
-  // FETCH PREMIUM FOR FEE CALCULATION
-  const premiumAmount = typeof window !== 'undefined' ? Number(localStorage.getItem('RideSuraksha_premiumAmount') || 23) : 23;
+  // FETCH WORKER-SCOPED SANDBOX ESTIMATE FOR FEE CALCULATION
+  let premiumAmount = 23;
+  if (typeof window !== 'undefined') {
+    try {
+      const stored = localStorage.getItem(getWorkerPremiumStorageKey(user?.id));
+      if (stored && Number.isFinite(Number(stored))) {
+        premiumAmount = Number(stored);
+      }
+    } catch {
+      // ignore storage restrictions
+    }
+  }
   const protocolFee = 150; // Formula Protocol Fee
   const surchargeFee = Math.round(premiumAmount * 0.01);
   const totalReassignmentFee = protocolFee + surchargeFee;
@@ -49,14 +60,17 @@ export default function SettingsPage() {
     "T-Nagar Hub", "Mylapore Circle", "Anna Nagar Central", "Marina Stretch", "ECR Drive"
   ].filter(z => !currentZones.includes(z));
 
-  // MOCK: In a real app, this would come from clerk publicMetadata
-  const lastZoneChange = user?.publicMetadata?.lastZoneChange as string;
-  const daysSinceLastChange = lastZoneChange ? Math.floor((Date.now() - new Date(lastZoneChange).getTime()) / (1000 * 60 * 60 * 24)) : 31;
-  const canChange = daysSinceLastChange >= 30;
+  const lastZoneChange = user?.publicMetadata?.lastZoneChange as string | undefined;
 
   const handleZoneChange = () => {
-    if (!canChange) {
-      toast.error(`Protocol Locked: Only 1 change allowed every 30 days. (${30 - daysSinceLastChange} days remaining)`);
+    const now = Date.now();
+    const daysSinceLastChange = lastZoneChange
+      ? Math.floor((now - new Date(lastZoneChange).getTime()) / (1000 * 60 * 60 * 24))
+      : 31;
+    if (daysSinceLastChange < 30) {
+      toast.error(
+        `Protocol Locked: Only 1 change allowed every 30 days. (${30 - daysSinceLastChange} days remaining)`
+      );
       return;
     }
     // Initialize with first available swap

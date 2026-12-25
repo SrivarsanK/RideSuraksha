@@ -145,13 +145,16 @@ skills-lock.json
 opencode.json
 config/mcporter.json
 **/skills/
+# Rust build artifacts
+target/
+services/oracle-rs/target/
+
 .vercel
-**/*.sql
 **/brain/
 brain/
 **/tmp/
 tmp/
-*.sql
+!services/oracle-rs/migrations/*.sql
 
 
 #Ignore vscode AI rules

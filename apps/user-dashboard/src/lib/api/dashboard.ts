@@ -1,158 +1,282 @@
-import { TriggerService, TriggerEvent } from "../api";
+import {
+  TriggerService,
+  TriggerEvent,
+  type FiledSandboxClaim,
+  getWorkerClaimsStorageKey,
+  getWorkerPendingUpiStorageKey,
+  getWorkerPremiumStorageKey,
+  getWorkerUpiStorageKey,
+} from "../api";
 import { DashboardSummary, UserPolicy, ClaimHistoryItem } from "../types/dashboard";
 
-/**
- * High-level API for Dashboard UI
- */
-export class DashboardAPI {
-  /**
-   * Fetch complete dashboard summary
-   */
-  static async getSummary(): Promise<DashboardSummary> {
-    try {
-      // In a real app, this would be a single optimized endpoint
-      // For now, we aggregate from TriggerService and use mocks
-      const triggers = await TriggerService.getTriggers(5);
-      
-      // Check if our hardcoded trigger has been processed
-      const filedClaimsRaw = typeof window !== 'undefined' ? localStorage.getItem('RideSuraksha_filed_claims') : null;
-      const filedClaims = filedClaimsRaw ? JSON.parse(filedClaimsRaw) : [];
-      const isProcessed = filedClaims.some((c: any) => c.triggerId === "trg_99");
+const ORACLE_API_URL = (
+  process.env.NEXT_PUBLIC_ORACLE_API_URL || "http://localhost:8080"
+).replace(/\/$/, "");
 
-      const history = this.mapTriggerEventsToClaims(triggers);
+export function mapTriggerTypeToUi(
+  triggerType: TriggerEvent["triggerType"]
+): ClaimHistoryItem["type"] {
+  switch (triggerType) {
+    case "HEAT_INDEX":
+      return "HEAT_INDEX";
+    case "AQI":
+      return "AQI";
+    case "FLOOD":
+      return "FLOOD";
+    case "CIVIL_DISRUPTION":
+      return "CIVIL";
+    default:
+      return "RAINFALL";
+  }
+}
+
+export function mapTriggerEventsToClaims(events: TriggerEvent[]): ClaimHistoryItem[] {
+  return events.map((e, idx) => ({
+    id: e.id || `EVT-${idx}`,
+    title:
+      e.triggerType === "RAINFALL"
+        ? "Heavy Rainfall"
+        : e.triggerType === "AQI"
+          ? "Air Quality Index"
+          : e.triggerType === "HEAT_INDEX"
+            ? "Heat Index"
+            : e.triggerType === "FLOOD"
+              ? "Urban Flood Alert"
+              : "Civil Disruption",
+    type: mapTriggerTypeToUi(e.triggerType),
+    amount: e.metadata?.payoutAmount || 0,
+    timestamp: typeof e.timestamp === "string" ? e.timestamp : e.timestamp.toISOString(),
+    status: e.status === "ACTIVE" ? "PAID" : "EXPIRED",
+    zone: e.metadata?.zoneName || e.zoneId,
+    verificationSource: e.dataSource,
+  }));
+}
+
+export function selectEligibleLatestTrigger(
+  remoteEvents: TriggerEvent[],
+  filedClaims: FiledSandboxClaim[]
+): ClaimHistoryItem | null {
+  const claimedTriggerIds = new Set(
+    filedClaims
+      .map((c) => c.sourceTriggerId)
+      .filter((id): id is string => typeof id === "string" && id.length > 0)
+  );
+  const mappedRemote = mapTriggerEventsToClaims(remoteEvents);
+  const eligible = mappedRemote.find(
+    (item) => item.status === "PAID" && !claimedTriggerIds.has(item.id)
+  );
+  if (!eligible) return null;
+  return {
+    ...eligible,
+    status: "PENDING_APP",
+  };
+}
+
+export class DashboardAPI {
+  static async getSummary(userId?: string | null): Promise<DashboardSummary> {
+    try {
+      const remoteTriggers = await TriggerService.getTriggers(8);
+      const filedClaims = TriggerService.getFiledSandboxClaims(userId);
+
+      const localClaimItems: ClaimHistoryItem[] = filedClaims.map((c) => ({
+        id: c.id,
+        title: c.title || "Sandbox Claim Evaluation",
+        type: mapTriggerTypeToUi(c.type),
+        amount: c.amount,
+        timestamp: c.timestamp,
+        status:
+          c.fraudOutcome === "APPROVED"
+            ? "PROCESSING"
+            : c.fraudOutcome === "REJECTED"
+              ? "FAILED"
+              : "PROCESSING",
+        zone: c.zone,
+        verificationSource: `sandbox-local (${c.fraudOutcome})`,
+      }));
+
+      const remoteHistory = mapTriggerEventsToClaims(remoteTriggers);
+      const latestTrigger = selectEligibleLatestTrigger(remoteTriggers, filedClaims);
 
       return {
-        policy: this.getMockPolicy(),
-        recentClaims: history,
+        policy: this.getSandboxPolicy(userId),
+        recentClaims: [...localClaimItems, ...remoteHistory].slice(0, 12),
         stats: {
-          revenueProtected: 1450 + (filedClaims.length * 250),
-          coverageZones: 24,
-          contractTrust: 98.2,
-          nodeUptime: 100
+          revenueProtected: filedClaims.reduce((sum, c) => sum + (Number(c.amount) || 0), 0),
+          coverageZones: 62,
+          contractTrust: 100,
+          nodeUptime: 99.9,
         },
-        latestTrigger: isProcessed ? null : {
-          id: "trg_99",
-          title: "Heavy Rainfall",
-          type: "RAINFALL",
-          amount: 250,
-          timestamp: new Date().toISOString(),
-          status: "PENDING_APP",
-          zone: "Chennai South",
-          verificationSource: "IMD_API"
-        }
+        latestTrigger,
       };
-    } catch (error) {
-      console.error("DashboardAPI: Error fetching summary", error);
-      return this.getFallbackSummary();
+    } catch {
+      return this.getFallbackSummary(userId);
     }
   }
 
-  /**
-   * Map backend TriggerEvent to UI ClaimHistoryItem
-   */
-  private static mapTriggerEventsToClaims(events: TriggerEvent[]): ClaimHistoryItem[] {
-    return events.map(e => ({
-      id: e.id || Math.random().toString(36).substr(2, 9),
-      title: e.triggerType === 'RAINFALL' ? 'Heavy Rainfall' : 
-             e.triggerType === 'AQI' ? 'Poor Air Quality' : 'Environmental Disruption',
-      type: e.triggerType,
-      amount: e.metadata?.payoutAmount || 0,
-      timestamp: typeof e.timestamp === 'string' ? e.timestamp : e.timestamp.toISOString(),
-      status: e.status === 'ACTIVE' ? 'PAID' : 'EXPIRED', // Simplified mapping
-      zone: e.zoneId,
-      verificationSource: e.dataSource
-    }));
-  }
-
-  /**
-   * Mock User Policy Data
-   */
-  private static getMockPolicy(): UserPolicy {
-    let storedPremium = 23;
-    if (typeof window !== 'undefined') {
-      const p = localStorage.getItem('RideSuraksha_premiumAmount');
-      if (p) storedPremium = Number(p);
+  private static getSandboxPolicy(userId?: string | null): UserPolicy {
+    let storedEstimate = 25;
+    if (typeof window !== "undefined") {
+      try {
+        const p = localStorage.getItem(getWorkerPremiumStorageKey(userId));
+        if (p && Number.isFinite(Number(p))) storedEstimate = Number(p);
+      } catch {
+        // ignore storage restrictions
+      }
     }
-    
+
+    // Scope displayed payout handle strictly to the authenticated worker, preferring a newer
+    // in-progress pending handle over an older finalized value without adopting unowned legacy keys.
+    let upiId = "rider.sandbox@upi";
+    if (typeof window !== "undefined") {
+      try {
+        upiId =
+          localStorage.getItem(getWorkerPendingUpiStorageKey(userId)) ||
+          localStorage.getItem(getWorkerUpiStorageKey(userId)) ||
+          upiId;
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+
     return {
-      plan: "RideSuraksha",
-      tier: "Premium",
+      plan: "RideSuraksha Sandbox",
+      tier: "IRDAI Sandbox",
       status: "Active",
-      zone: "Chennai Central",
-      expiryDate: new Date(Date.now() + 86400000 * 7).toISOString(), // 7 days rem (1 week cycle)
-      premiumAmount: storedPremium,
-      totalPremiumPaid: 450,
-      upiId: typeof window !== 'undefined' ? localStorage.getItem('RideSuraksha_pending_upi') || "" : "",
+      zone: "Chennai (62 Corridors)",
+      expiryDate: new Date(Date.now() + 86400000 * 7).toISOString(),
+      premiumAmount: storedEstimate,
+      totalPremiumPaid: 0,
+      upiId,
       partner: "swiggy",
-      autoDeduct: true
+      autoDeduct: false,
     };
   }
 
-  /**
-   * Submit a claim request to the backend (triggers PhonePe Refund/Payout)
-   */
-  static async applyForClaim(claimData: { amount: number, zone: string, reason: string }): Promise<any> {
+  static async applyForClaim(claimData: {
+    claimId?: string;
+    sourceTriggerId?: string;
+    title?: string;
+    amount: number;
+    zone: string;
+    triggerType?: TriggerEvent["triggerType"];
+    userId?: string | null;
+  }): Promise<{
+    success: boolean;
+    message: string;
+    simulated: boolean;
+    fraudOutcome: string;
+    recordId: string;
+    persistedClaim: FiledSandboxClaim;
+    replayedExisting: boolean;
+  }> {
+    let fraudOutcome = "NOT_EVALUATED";
     try {
-      console.log("DashboardAPI: Initiating claim simulation state...");
-      
-      // Simulation Logic - Store immediately so it reflects even if fetch fails
-      const newClaim = {
-        id: `CL-${Math.floor(Math.random() * 90000 + 10000)}`,
-        triggerId: "trg_99",
-        title: "Heavy Rainfall",
-        type: "RAINFALL" as const,
-        amount: claimData.amount,
-        timestamp: new Date().toISOString(),
-        zone: claimData.zone
-      };
-
-      if (typeof window !== 'undefined') {
-        const filedClaimsRaw = localStorage.getItem('RideSuraksha_filed_claims');
-        const filedClaims = filedClaimsRaw ? JSON.parse(filedClaimsRaw) : [];
-        filedClaims.push(newClaim);
-        localStorage.setItem('RideSuraksha_filed_claims', JSON.stringify(filedClaims));
-        console.log("DashboardAPI: Local simulation state updated", newClaim);
+      const res = await fetch(`${ORACLE_API_URL}/api/v1/fraud/evaluate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          gyroscope_variance: 0.42,
+          ip_to_gps_distance_km: 12.0,
+          html5_accuracy_meters: 35.0,
+          device_claim_count_24h: 1,
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      const evalData = await res.json();
+      const validOutcomes = new Set(["APPROVED", "MANUAL_AUDIT", "REJECTED"]);
+      if (typeof evalData?.outcome === "string" && validOutcomes.has(evalData.outcome)) {
+        fraudOutcome = evalData.outcome;
       }
-
-      // Attempt real backend call
-      try {
-        const response = await fetch('/api/payments/claim', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(claimData)
-        });
-        
-        if (response.ok) {
-          const data = await response.json();
-          return { ...data, simulated: false };
-        }
-      } catch (networkError) {
-        console.warn("DashboardAPI: Backend endpoint /api/payments/claim unavailable, continuing with simulation.");
-      }
-      
-      return { success: true, message: "Claim simulation successful", claim: newClaim, simulated: true };
-    } catch (error) {
-      console.error("DashboardAPI: Error applying for claim", error);
-      throw error;
+    } catch {
+      fraudOutcome = "NOT_EVALUATED";
     }
+
+    const recordId = claimData.claimId || `SBX-${Date.now().toString(36).toUpperCase()}`;
+    // Store only non-sensitive claim metadata scoped to the signed-in worker; never persist
+    // free-text explanations in long-lived browser storage.
+    const newClaim: FiledSandboxClaim = {
+      id: recordId,
+      sourceTriggerId: claimData.sourceTriggerId,
+      title: claimData.title?.trim() || "Sandbox Parametric Claim",
+      type: claimData.triggerType || "RAINFALL",
+      amount: claimData.amount,
+      timestamp: new Date().toISOString(),
+      zone: claimData.zone,
+      fraudOutcome,
+    };
+
+    let persistedClaim: FiledSandboxClaim = newClaim;
+    let replayedExisting = false;
+
+    if (typeof window !== "undefined") {
+      try {
+        const storageKey = getWorkerClaimsStorageKey(claimData.userId);
+        const existingRaw = localStorage.getItem(storageKey);
+        const parsed = existingRaw ? JSON.parse(existingRaw) : [];
+        const existing: FiledSandboxClaim[] = Array.isArray(parsed) ? parsed : [];
+        const duplicateIdx = existing.findIndex(
+          (item) =>
+            item.id === recordId ||
+            (claimData.sourceTriggerId && item.sourceTriggerId === claimData.sourceTriggerId)
+        );
+        if (duplicateIdx === -1) {
+          existing.unshift(newClaim);
+          localStorage.setItem(storageKey, JSON.stringify(existing.slice(0, 25)));
+          persistedClaim = newClaim;
+        } else {
+          const duplicate = existing[duplicateIdx];
+          replayedExisting = true;
+          if (duplicate.fraudOutcome === "NOT_EVALUATED" && fraudOutcome !== "NOT_EVALUATED") {
+            const updated: FiledSandboxClaim = { ...duplicate, fraudOutcome };
+            existing[duplicateIdx] = updated;
+            localStorage.setItem(storageKey, JSON.stringify(existing));
+            persistedClaim = updated;
+          } else {
+            persistedClaim = duplicate;
+          }
+        }
+      } catch {
+        return {
+          success: false,
+          message: "Unable to persist local sandbox record in browser storage.",
+          simulated: true,
+          fraudOutcome,
+          recordId,
+          persistedClaim: newClaim,
+          replayedExisting: false,
+        };
+      }
+    }
+
+    const persistedOutcome = persistedClaim.fraudOutcome;
+    const message = replayedExisting
+      ? `Existing sandbox receipt (${persistedClaim.id}) already recorded for this trigger (${persistedOutcome}). No duplicate payout created.`
+      : persistedOutcome === "NOT_EVALUATED"
+        ? "Sandbox claim recorded locally. Oracle fraud evaluation unavailable. No real money disbursed."
+        : `Sandbox claim evaluated (${persistedOutcome}) and recorded locally. No real money disbursed.`;
+
+    return {
+      success: true,
+      message,
+      simulated: true,
+      fraudOutcome: persistedOutcome,
+      recordId: persistedClaim.id,
+      persistedClaim,
+      replayedExisting,
+    };
   }
 
-  /**
-   * Fallback for serious failures
-   */
-  private static getFallbackSummary(): DashboardSummary {
+  private static getFallbackSummary(userId?: string | null): DashboardSummary {
     return {
-      policy: this.getMockPolicy(),
+      policy: this.getSandboxPolicy(userId),
       recentClaims: [],
       stats: {
         revenueProtected: 0,
-        coverageZones: 0,
-        contractTrust: 0,
-        nodeUptime: 0
+        coverageZones: 62,
+        contractTrust: 100,
+        nodeUptime: 100,
       },
-      latestTrigger: null
+      latestTrigger: null,
     };
   }
 }

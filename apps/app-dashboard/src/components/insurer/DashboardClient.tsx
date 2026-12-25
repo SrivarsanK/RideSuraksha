@@ -29,7 +29,7 @@ export function DashboardClient() {
           <div className="flex flex-wrap items-center gap-4">
             <div className="flex items-center gap-3">
               <div className="h-[2px] w-8 bg-gradient-to-r from-primary to-transparent rounded-full" />
-              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground opacity-60">RideSuraksha Protocol v4.2.0</span>
+              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground opacity-60">RideSuraksha Rust Oracle v1.0</span>
             </div>
             <div className="flex items-center gap-2 px-3 py-1 rounded-full glass-strong border border-white/[0.05]">
               <div className="size-1.5 rounded-full bg-success neon-success animate-pulse" />
@@ -40,13 +40,13 @@ export function DashboardClient() {
           <div className="space-y-4">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-lg glass-subtle text-[10px] font-black uppercase tracking-[0.12em] text-secondary">
               <Sparkles className="size-3.5 animate-pulse" />
-              <span>Insurer Command Center</span>
+              <span>B2B Parametric Sandbox Console</span>
             </div>
             <h1 className="text-[clamp(2.5rem,6vw,4.5rem)] font-display font-black tracking-tighter text-foreground uppercase leading-[0.85]">
               Operations <br /> <span className="text-secondary italic">Intelligence</span>
             </h1>
             <p className="max-w-xl text-sm md:text-base text-muted-foreground leading-relaxed font-medium opacity-80">
-              High-fidelity monitoring of risk exposure and payout velocity across the <span className="text-white font-bold">ShieldLife</span> parametric insurance network.
+              Live Open-Meteo weather and AQI risk monitoring across 62 Chennai corridors with deterministic <span className="text-white font-bold">IRDAI Regulatory Sandbox</span> parametric simulation. No unlicensed retail insurance billing.
             </p>
           </div>
         </div>
@@ -97,7 +97,7 @@ export function DashboardClient() {
           </div>
           <div className="flex items-center gap-2">
              <Activity className="size-4 text-primary animate-pulse" />
-             <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Neural Analysis Active</span>
+             <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">Deterministic Rule Engine Active</span>
           </div>
         </div>
         

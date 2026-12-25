@@ -13,12 +13,12 @@ export default defineSchema({
     phone: v.optional(v.string()),
     pictureUrl: v.optional(v.string()),
 
-    // Onboarding — Partner
+    // Onboarding — Partner & Tokenized Worker Identity (UIDAI-compliant: zero raw Aadhaar/PAN/biometrics)
     partner: v.optional(v.string()), // swiggy, zomato, uber, rapido, zepto, porter
-    partnerId: v.optional(v.string()),
+    workerToken: v.optional(v.string()),
 
-    // Onboarding — Identity & Permissions
-    mobile: v.optional(v.string()),
+    // Onboarding — Alert Preferences
+    contactChannel: v.optional(v.string()),
     permissions: v.optional(
       v.object({
         location: v.boolean(),
@@ -26,12 +26,7 @@ export default defineSchema({
       })
     ),
 
-    // Onboarding — KYC
-    aadhar: v.optional(v.string()),
-    pancardStorageId: v.optional(v.id("_storage")),
-    selfieStorageId: v.optional(v.id("_storage")),
-
-    // Onboarding — Coverage
+    // Onboarding — Coverage Zones (62 Chennai zones)
     zones: v.optional(v.array(v.string())),
     policy: v.optional(
       v.object({
@@ -39,11 +34,12 @@ export default defineSchema({
         days: v.optional(v.number()),
         premium: v.optional(v.number()),
         planName: v.optional(v.string()),
+        sandboxMode: v.optional(v.boolean()),
       })
     ),
 
-    // Onboarding — Payment
-    upiId: v.optional(v.string()),
+    // Sandbox Payout Handle (IRDAI Regulatory Sandbox simulation only)
+    sandboxPayoutHandle: v.optional(v.string()),
 
     // Status
     onboardingComplete: v.optional(v.boolean()),
@@ -56,22 +52,24 @@ export default defineSchema({
     .index("by_tokenIdentifier", ["tokenIdentifier"])
     .index("by_clerkId", ["clerkId"])
     .index("by_partner", ["partner"])
+    .index("by_workerToken", ["workerToken"])
     .index("by_email", ["email"]),
 
-  payments: defineTable({
+  sandboxPayouts: defineTable({
     userId: v.string(),
-    amount: v.number(),
-    status: v.string(), // PENDING, SUCCESS, FAILED
-    merchantTransactionId: v.string(),
-    phonepeTransactionId: v.optional(v.string()),
+    amountInr: v.number(),
+    status: v.string(), // SIMULATED_PENDING, SIMULATED_CREDITED, REJECTED
+    idempotencyKey: v.string(),
+    zoneId: v.string(),
+    triggerType: v.string(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .index("by_merchantTransactionId", ["merchantTransactionId"])
+    .index("by_idempotencyKey", ["idempotencyKey"])
     .index("by_userId", ["userId"]),
 
   triggers: defineTable({
-    type: v.string(), // RAINFALL, AQI, HEAT
+    type: v.string(), // RAINFALL, AQI, HEAT_INDEX, FLOOD, CIVIL_DISRUPTION
     zoneId: v.string(),
     status: v.string(), // WATCH, TRIGGERED, NORMAL
     currentValue: v.number(),
@@ -79,15 +77,18 @@ export default defineSchema({
     timestamp: v.number(),
     workersAffected: v.optional(v.number()),
     payout: v.optional(v.number()),
+    isSimulated: v.optional(v.boolean()),
   })
     .index("by_type", ["type"])
     .index("by_zoneId", ["zoneId"])
     .index("by_timestamp", ["timestamp"]),
 
   zones: defineTable({
-    slug: v.string(), // chennai-south
+    slug: v.string(),
     name: v.string(),
-    geometry: v.any(), // GeoJSON
+    // Optional during staged migration so pre-existing zone documents validate before backfill.
+    tier: v.optional(v.string()), // RED, ORANGE, GREEN
+    geometry: v.any(),
     activeTriggers: v.array(v.string()),
   }).index("by_slug", ["slug"]),
 });

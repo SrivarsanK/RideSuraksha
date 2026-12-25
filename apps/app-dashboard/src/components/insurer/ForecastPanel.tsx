@@ -21,7 +21,10 @@ export function ForecastPanel() {
     );
   }
 
+  // Aggregate projected exposure across ALL zones returned by Rust (62 Chennai zones),
+  // while displaying the top 12 highest-exposure corridors in the panel list.
   const totalLiabilityLakhs = forecasts.reduce((sum, f) => sum + f.predictedPayoutLakhs, 0);
+  const topForecasts = forecasts.slice(0, 12);
   const isReinsuranceAlert = totalLiabilityLakhs > 50;
 
   return (
@@ -34,12 +37,12 @@ export function ForecastPanel() {
                 <Cpu className="size-6 text-secondary" />
             </div>
             <div>
-                <h3 className="text-xl font-display font-black text-white uppercase tracking-tight leading-none">Neural Forecast</h3>
-                <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest mt-1.5 opacity-50">72h Liability Projection</p>
+                <h3 className="text-xl font-display font-black text-white uppercase tracking-tight leading-none">72h Parametric Forecast</h3>
+                <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest mt-1.5 opacity-50">Open-Meteo Hazard Projection</p>
             </div>
         </div>
         <div className="px-3 py-1 rounded-full glass-subtle border border-white/5 text-[9px] font-black uppercase tracking-widest text-muted-foreground">
-          LSTM Model v4.0
+          Actuarial v1 · Rust
         </div>
       </header>
 
@@ -49,9 +52,9 @@ export function ForecastPanel() {
             <ShieldAlert className="size-5 text-danger" />
           </div>
           <div>
-            <p className="text-danger text-[10px] font-black uppercase tracking-widest">Reinsurance Alert Active</p>
+            <p className="text-danger text-[10px] font-black uppercase tracking-widest">Sandbox Exposure Threshold Alert</p>
             <p className="text-white/70 text-[11px] font-medium leading-relaxed mt-1.5">
-              Active liability projection ({totalLiabilityLakhs.toFixed(1)}L) exceeds ₹50.0L threshold. Munich Re sync initiated.
+              Projected 72h sandbox liability ({totalLiabilityLakhs.toFixed(1)}L) exceeds ₹50.0L threshold. Review corridor circuit breakers before partner underwriting.
             </p>
           </div>
         </div>
@@ -64,9 +67,9 @@ export function ForecastPanel() {
         <div className="col-span-4 text-right">Proj. Exposure</div>
       </div>
 
-      {/* Scrollable list */}
+      {/* Scrollable list (top 12 corridors; total exposure above sums all zones) */}
       <div className="flex-1 overflow-y-auto space-y-2 custom-scrollbar pr-2 relative z-10">
-        {forecasts.map((forecast) => {
+        {topForecasts.map((forecast) => {
           const isPaused = pausedZones.has(forecast.zone) || forecast.riskStatus === 'RED';
           
           let riskDot = 'bg-success';

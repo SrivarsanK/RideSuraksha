@@ -52,7 +52,8 @@ export default async function RootLayout({
   params: Promise<{ lang: string }>;
 }) {
   const { lang } = await params;
-  const dictionary = await getDictionary(lang as any);
+  const resolvedLang: 'en' | 'ta' = lang === 'ta' ? 'ta' : 'en';
+  const dictionary = await getDictionary(resolvedLang);
 
   return (
     <ClerkProvider
@@ -61,14 +62,10 @@ export default async function RootLayout({
       signInFallbackRedirectUrl={`/${lang}/dashboard`}
       signUpFallbackRedirectUrl={`/${lang}/dashboard`}
       appearance={{
-        baseTheme: dark,
+        theme: dark,
         variables: {
           colorPrimary: "#ff4625",
           colorBackground: "#0a0a12",
-          colorInputBackground: "rgba(255, 255, 255, 0.03)",
-          colorInputText: "#ffffff",
-          colorText: "#ffffff",
-          colorTextSecondary: "#cbd5e1",
         },
         elements: {
           card: "rounded-[2.5rem] border border-white/5 shadow-2xl glass-strong anime-auth-card",
@@ -98,7 +95,7 @@ export default async function RootLayout({
         <body className="min-h-full flex flex-col font-sans bg-background text-foreground selection:bg-primary/30">
           <ConvexClientProvider>
             <ConvexUserSync />
-            <LanguageProvider dictionary={dictionary} lang={lang as any}>
+            <LanguageProvider dictionary={dictionary} lang={resolvedLang}>
               <SocketProvider>
                 {children}
               </SocketProvider>

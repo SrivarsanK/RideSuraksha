@@ -3,138 +3,139 @@
 import { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { ZONE_GEO_DATA } from '@/data/zones';
+import type { LiveZoneTelemetry } from '@/lib/open-meteo-fallback';
+import type { ZoneTier } from '@/data/chennaiZones';
 import { useDashboardStore } from '@/store/dashboardStore';
-import type { ZoneReserve } from '@/types';
 
-// Status → Leaflet circle color
-const STATUS_COLORS: Record<string, string> = {
-  RED:   '#ff2d55',
-  AMBER: '#ffc800',
+const TIER_COLORS: Record<ZoneTier, string> = {
+  RED: '#ff2d55',
+  ORANGE: '#ffc800',
   GREEN: '#00c896',
 };
 
-function buildPopupHtml(zone: ZoneReserve, isPaused: boolean): string {
-  const statusColor = STATUS_COLORS[zone.status] || '#6b7280';
-  const statusLabel = zone.status === 'RED' ? 'INTERVENTION' : zone.status === 'AMBER' ? 'WATCH' : 'STABLE';
-  const cbStatus = isPaused ? '⏸ HALTED' : '▶ ACTIVE';
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function buildPopupHtml(zone: LiveZoneTelemetry, isPaused: boolean): string {
+  const color = TIER_COLORS[zone.tier] || '#6b7280';
+  const tierLabel =
+    zone.tier === 'RED'
+      ? 'PRIORITY 1 · RED'
+      : zone.tier === 'ORANGE'
+        ? 'PRIORITY 2 · ORANGE'
+        : 'PRIORITY 3 · GREEN';
+  const cbStatus = isPaused ? 'PAUSED' : 'ACTIVE';
+  const w = zone.weather;
 
   return `
-    <div style="font-family: 'Freeroad', sans-serif; min-width: 240px; color: #f0f0f5; background: #0d0d0d; border-radius: 1.5rem; padding: 0; border: 1px solid rgba(255,255,255,0.1); overflow: hidden; box-shadow: 0 20px 50px rgba(0,0,0,0.5);">
-      <div style="background: ${statusColor}15; border-bottom: 1px solid rgba(255,255,255,0.05); padding: 1.25rem; display: flex; justify-content: space-between; align-items: center;">
-        <div style="display: flex; flex-direction: column;">
-            <strong style="font-size: 14px; text-transform: uppercase; letter-spacing: -0.02em; font-weight: 900; color: #fff">${zone.name}</strong>
-            <span style="font-size: 9px; text-transform: uppercase; letter-spacing: 0.1em; color: rgba(255,255,255,0.4); font-weight: 700; margin-top: 2px;">NODE CLUSTER</span>
+    <div style="font-family: var(--font-display), system-ui, sans-serif; min-width: 260px; color: #f0f0f5; background: #0d0d12; border-radius: 1rem; border: 1px solid rgba(255,255,255,0.12); overflow: hidden;">
+      <div style="background: ${color}18; border-bottom: 1px solid rgba(255,255,255,0.08); padding: 0.9rem 1rem; display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+        <div>
+          <strong style="font-size: 13px; text-transform: uppercase; color: #fff; display: block;">${escapeHtml(zone.name)}</strong>
+          <span style="font-size: 10px; color: rgba(255,255,255,0.55);">${escapeHtml(zone.id)} · ${escapeHtml(zone.region)}</span>
         </div>
-        <span style="font-size: 9px; color: ${statusColor}; font-weight: 900; text-transform: uppercase; letter-spacing: 0.1em; background: ${statusColor}10; padding: 4px 10px; border-radius: 999px; border: 1px solid ${statusColor}33;">${statusLabel}</span>
+        <span style="font-size: 9px; color: ${color}; font-weight: 800; background: ${color}18; padding: 3px 8px; border-radius: 999px; border: 1px solid ${color}44;">${tierLabel}</span>
       </div>
-      <div style="padding: 1.25rem; font-size: 11px; color: rgba(240,240,245,0.6); display: flex; flex-direction: column; gap: 0.75rem;">
-        <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.03); padding-bottom: 0.5rem;">
-            <span style="text-transform: uppercase; font-weight: 900; font-size: 9px; letter-spacing: 0.05em;">Metropolitan Hub</span>
-            <strong style="color:#fff; text-transform: uppercase;">${zone.city}</strong>
+      <div style="padding: 0.9rem 1rem; font-size: 11px; color: rgba(240,240,245,0.75); display: flex; flex-direction: column; gap: 0.5rem;">
+        <div style="display: flex; justify-content: space-between;">
+          <span>Rain (3h / 24h)</span>
+          <strong style="color:#fff;">${w.rainfall_3h_mm} mm / ${w.rainfall_24h_forecast_mm} mm</strong>
         </div>
-        <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.03); padding-bottom: 0.5rem;">
-            <span style="text-transform: uppercase; font-weight: 900; font-size: 9px; letter-spacing: 0.05em;">Active Policies</span>
-            <strong style="color:#fff; font-family: monospace;">${zone.policies.toLocaleString('en-IN')}</strong>
+        <div style="display: flex; justify-content: space-between;">
+          <span>Feels-Like / Temp</span>
+          <strong style="color:#fff;">${w.apparent_temp_c}°C / ${w.temperature_c}°C</strong>
         </div>
-        <div style="display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.03); padding-bottom: 0.5rem;">
-            <span style="text-transform: uppercase; font-weight: 900; font-size: 9px; letter-spacing: 0.05em;">Liquidity / Liability</span>
-            <strong style="color:#fff; font-family: monospace;">₹${zone.reserveLakhs}L / ₹${zone.liabilityLakhs}L</strong>
+        <div style="display: flex; justify-content: space-between;">
+          <span>US AQI / PM2.5</span>
+          <strong style="color:#fff;">${w.us_aqi !== null ? `${w.us_aqi} / ${w.pm2_5 ?? '—'} µg/m³` : 'Unavailable'}</strong>
         </div>
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 4px; background: rgba(255,255,255,0.03); padding: 8px 12px; border-radius: 0.75rem;">
-            <span style="text-transform: uppercase; font-weight: 900; font-size: 9px; letter-spacing: 0.05em;">Protocol Control</span>
-            <strong style="color:${isPaused ? '#ff2d55' : '#00c896'}; font-size: 10px; font-weight: 900;">${cbStatus}</strong>
+        <div style="display: flex; justify-content: space-between; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 0.5rem;">
+          <span>Sandbox Reserve / Liab</span>
+          <strong style="color:#fff;">₹${zone.sandbox_reserve_lakhs}L / ₹${zone.sandbox_liability_lakhs}L</strong>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; background: rgba(255,255,255,0.04); padding: 6px 10px; border-radius: 0.5rem;">
+          <span style="font-size: 9px; text-transform: uppercase;">Source: ${escapeHtml(w.data_source)}</span>
+          <strong style="color:${isPaused ? '#ff2d55' : '#00c896'}; font-size: 10px;">${cbStatus}</strong>
         </div>
       </div>
     </div>
   `;
 }
 
-export default function LeafletMapInner() {
+interface LeafletMapInnerProps {
+  zones: LiveZoneTelemetry[];
+  tierFilter: 'ALL' | ZoneTier;
+}
+
+export default function LeafletMapInner({ zones, tierFilter }: LeafletMapInnerProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
-  const circlesRef = useRef<Record<string, L.CircleMarker>>({});
-  const reserveHealth = useDashboardStore((s) => s.reserveHealth);
+  const layerRef = useRef<L.LayerGroup | null>(null);
   const pausedZones = useDashboardStore((s) => s.pausedZones);
 
-  // Initialize map once
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
     const map = L.map(containerRef.current, {
-      center: [20.5, 78.9],   // center of India
-      zoom: 5,
+      center: [13.04, 80.22],
+      zoom: 11,
       zoomControl: true,
-      attributionControl: false,
+      attributionControl: true,
     });
 
     L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
       maxZoom: 18,
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
     }).addTo(map);
 
-    mapRef.current = map;
-
-    // Center and fit bounds for Chennai
     const bounds = L.latLngBounds([
-      [12.8, 80.0],   // SW Chennai
-      [13.3, 80.4],  // NE Chennai
+      [12.86, 80.07],
+      [13.23, 80.34],
     ]);
-    map.fitBounds(bounds, { padding: [50, 50] });
+    map.fitBounds(bounds, { padding: [24, 24] });
 
-    // Small delay for resizing to ensure all tiles load correctly in dynamic layouts
-    setTimeout(() => {
-      map.invalidateSize();
-    }, 100);
+    const layerGroup = L.layerGroup().addTo(map);
+    mapRef.current = map;
+    layerRef.current = layerGroup;
+
+    const timer = setTimeout(() => map.invalidateSize(), 120);
 
     return () => {
-      if (mapRef.current) {
-          mapRef.current.remove();
-          mapRef.current = null;
-          circlesRef.current = {};
-      }
+      clearTimeout(timer);
+      map.remove();
+      mapRef.current = null;
+      layerRef.current = null;
     };
   }, []);
 
-  // Update circles whenever reserveHealth or pausedZones changes
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !reserveHealth) return;
+    const layerGroup = layerRef.current;
+    if (!layerGroup) return;
 
-    // Use a LayerGroup for stable marker management
-    let layerGroup = (map as any)._riskLayerGroup as L.LayerGroup;
-    if (!layerGroup) {
-      layerGroup = L.layerGroup().addTo(map);
-      (map as any)._riskLayerGroup = layerGroup;
-    }
+    layerGroup.clearLayers();
 
-    // Build flat zone lookup from reserveHealth
-    const zoneMap: Record<string, ZoneReserve> = {};
-    for (const city of reserveHealth.cities) {
-      for (const zone of city.zones) {
-        zoneMap[zone.id] = zone;
-      }
-    }
+    const filtered = tierFilter === 'ALL' ? zones : zones.filter((z) => z.tier === tierFilter);
 
-    ZONE_GEO_DATA.forEach((geo) => {
-      const zone = zoneMap[geo.id];
-      if (!zone) return;
+    filtered.forEach((zone) => {
+      const color = TIER_COLORS[zone.tier] || '#6b7280';
+      const isPaused = pausedZones.has(zone.id) || zone.issuances_paused;
+      const breached =
+        zone.weather.rainfall_3h_mm > 50 ||
+        zone.weather.apparent_temp_c > 45 ||
+        (zone.weather.us_aqi !== null && zone.weather.us_aqi > 300);
 
-      const color = STATUS_COLORS[zone.status] || '#6b7280';
-      const isPaused = pausedZones.has(zone.id) || zone.issuancesPaused;
-
-      // Clear existing marker if it exists in this layer group
-      if (circlesRef.current[geo.id]) {
-        layerGroup.removeLayer(circlesRef.current[geo.id]);
-      }
-
-      // Create new circle marker with a slightly larger, more visible radius
-      const marker = L.circleMarker([geo.lat, geo.lng], {
-        radius: 15, // Prominent fixed size
-        color,
+      const marker = L.circleMarker([zone.lat, zone.lng], {
+        radius: breached ? 12 : zone.tier === 'RED' ? 9 : 8,
+        color: isPaused ? '#94a3b8' : color,
         fillColor: color,
-        fillOpacity: 0.6, // Stronger visibility
-        weight: 3,
-        className: 'map-risk-marker',
+        fillOpacity: breached ? 0.85 : 0.55,
+        weight: breached ? 3 : 2,
       })
         .addTo(layerGroup)
         .bindPopup(buildPopupHtml(zone, isPaused), {
@@ -142,14 +143,16 @@ export default function LeafletMapInner() {
           className: 'shield-popup',
         });
 
-      // Maintain visual order
-      marker.bringToFront();
-      
-      circlesRef.current[geo.id] = marker;
+      if (breached) {
+        marker.bringToFront();
+      }
     });
+  }, [zones, tierFilter, pausedZones]);
 
-    console.log(`Risk Map: Synchronized ${ZONE_GEO_DATA.length} nodes.`);
-  }, [reserveHealth, pausedZones]);
-
-  return <div ref={containerRef} className="w-full h-full min-h-[900px] rounded-[1.5rem] bg-[#0d0d0d]" />;
+  return (
+    <div
+      ref={containerRef}
+      className="w-full h-full min-h-[620px] rounded-[1.5rem] bg-[#0d0d12]"
+    />
+  );
 }

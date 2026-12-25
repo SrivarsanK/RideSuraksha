@@ -123,7 +123,15 @@ export function IdentityStep({ onNext, onBack, initialMobile = "" }: IdentitySte
   );
 }
 
-function PermissionToggle({ icon: Icon, title, description, enabled, setEnabled }: any) {
+interface PermissionToggleProps {
+  icon: React.ComponentType<{ className?: string }>;
+  title: string;
+  description: string;
+  enabled: boolean;
+  setEnabled: (next: boolean) => void;
+}
+
+function PermissionToggle({ icon: Icon, title, description, enabled, setEnabled }: PermissionToggleProps) {
   return (
     <div className="flex items-center justify-between p-6 glass-subtle border border-white/5 rounded-[32px] group hover:border-white/10 transition-colors">
       <div className="flex items-center gap-4">

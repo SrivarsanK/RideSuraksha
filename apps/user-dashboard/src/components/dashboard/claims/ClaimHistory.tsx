@@ -15,7 +15,7 @@ import {
   DialogHeader, DialogTitle, DialogTrigger 
 } from "@/components/ui/dialog";
 
-interface Claim {
+export interface Claim {
   id: string;
   type: string;
   reason: string;
@@ -123,7 +123,7 @@ export function ClaimHistory({ claims }: { claims: Claim[] }) {
                         </Badge>
                       </div>
                       <p className="text-[11px] font-medium text-white/20 italic truncate max-w-lg">
-                        "{claim.reason}"
+                        &ldquo;{claim.reason}&rdquo;
                       </p>
                     </div>
 
@@ -211,7 +211,7 @@ export function ClaimHistory({ claims }: { claims: Claim[] }) {
                   </h4>
                   <div className="bg-white/[0.02] border border-white/[0.04] rounded-[28px] p-8 relative overflow-hidden">
                     <p className="text-[13px] font-medium text-white/50 italic leading-relaxed relative z-10">
-                      "{selectedClaim.reason}"
+                      &ldquo;{selectedClaim.reason}&rdquo;
                     </p>
                     <div className="absolute -bottom-8 -right-8 w-28 h-28 bg-primary/[0.03] blur-[40px] rounded-full" />
                   </div>

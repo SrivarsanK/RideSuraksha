@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useState, useEffect, createContext, useContext, ReactNode } from "react";
+import React, { useState, createContext, useContext, ReactNode } from "react";
 
 type Language = "en" | "ta";
+type DictionaryNode = Record<string, unknown>;
 
 interface LanguageContextType {
   language: Language;
@@ -12,38 +13,36 @@ interface LanguageContextType {
 
 const LanguageContext = createContext<LanguageContextType | undefined>(undefined);
 
-export const LanguageProvider = ({ 
-  children, 
-  dictionary, 
-  lang 
-}: { 
-  children: ReactNode; 
-  dictionary: any;
+export const LanguageProvider = ({
+  children,
+  dictionary,
+  lang,
+}: {
+  children: ReactNode;
+  dictionary: DictionaryNode;
   lang: Language;
 }) => {
   const [language, setLanguage] = useState<Language>(lang);
 
   const t = (key: string): string => {
-    // Handle nested keys like "settings.title"
-    const keys = key.split('.');
-    let value: any = dictionary;
-    
+    const keys = key.split(".");
+    let value: unknown = dictionary;
+
     for (const k of keys) {
-      if (value && value[k]) {
-        value = value[k];
+      if (value && typeof value === "object" && k in (value as DictionaryNode)) {
+        value = (value as DictionaryNode)[k];
       } else {
-        // Fallback for flat keys that might still exist in the legacy code
-        // Search in all categories as a best effort
-        for (const category in dictionary) {
-          if (dictionary[category][key]) {
-            return dictionary[category][key];
+        for (const category of Object.values(dictionary)) {
+          if (category && typeof category === "object" && key in (category as DictionaryNode)) {
+            const match = (category as DictionaryNode)[key];
+            if (typeof match === "string") return match;
           }
         }
-        return key; // Return the key itself if no translation found
+        return key;
       }
     }
 
-    return typeof value === 'string' ? value : key;
+    return typeof value === "string" ? value : key;
   };
 
   return (

@@ -7,12 +7,11 @@ import {
   Info, Plus, History
 } from "lucide-react";
 import { ClaimForm } from "@/components/dashboard/claims/ClaimForm";
-import { ClaimHistory } from "@/components/dashboard/claims/ClaimHistory";
+import { ClaimHistory, type Claim } from "@/components/dashboard/claims/ClaimHistory";
 import { Translate } from "@/components/ui/translate";
 import anime from "animejs";
 
-// Mock initial data
-const initialClaims: any[] = [
+const initialClaims: Claim[] = [
   {
     id: "CLM-9382",
     type: "Weather Disruption",
@@ -68,7 +67,7 @@ export default function ClaimsPage() {
     }, '-=600');
   }, []);
 
-  const handleClaimSuccess = (newClaim: any) => {
+  const handleClaimSuccess = (newClaim: Claim) => {
     setClaims([newClaim, ...claims]);
     setActiveTab("history");
   };

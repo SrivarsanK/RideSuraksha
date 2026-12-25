@@ -36,9 +36,11 @@ export default clerkMiddleware(async (auth, req) => {
   }
 
   if (!pathnameHasLocale) {
-    // Detect locale (simplified: default to 'en' for now or check headers)
-    const locale = defaultLocale; 
-    return NextResponse.redirect(new URL(`/${locale}${pathname}`, req.url));
+    // Detect locale (simplified: default to 'en' for now or check headers) and preserve query params (e.g. claimId)
+    const locale = defaultLocale;
+    return NextResponse.redirect(
+      new URL(`/${locale}${pathname}${req.nextUrl.search}`, req.url)
+    );
   }
 
   // 2. Handle Unauthenticated Users
@@ -55,8 +57,8 @@ export default clerkMiddleware(async (auth, req) => {
     const locale = pathname.split('/')[1];
     const internalPath = pathname.replace(`/${locale}`, '') || '/';
     
-    // Check if onboarding is complete from session claims
-    let isOnboardingComplete = !!(sessionClaims as any)?.metadata?.onboardingComplete;
+    const claimsMeta = (sessionClaims as { metadata?: { onboardingComplete?: boolean } } | null)?.metadata;
+    let isOnboardingComplete = Boolean(claimsMeta?.onboardingComplete);
 
     if (!isOnboardingComplete || internalPath.startsWith("/onboarding")) {
       try {

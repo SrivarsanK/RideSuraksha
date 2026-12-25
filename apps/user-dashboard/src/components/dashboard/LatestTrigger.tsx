@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { motion } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { Translate } from "@/components/ui/translate";
+import { useLanguage } from "@/contexts/LanguageContext";
 import { AlertCircle, CloudRain, Zap, Loader2, CheckCircle2 } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,7 @@ export function LatestTrigger({ trigger, upiId }: LatestTriggerProps) {
   const [isApplying, setIsApplying] = useState(false);
   const [success, setSuccess] = useState(false);
   const router = useRouter();
+  const { language } = useLanguage();
 
   if (!trigger || trigger.status !== 'PENDING_APP') return null;
 
@@ -32,11 +34,13 @@ export function LatestTrigger({ trigger, upiId }: LatestTriggerProps) {
     
     const params = new URLSearchParams();
     params.set('type', claimBaseType);
+    params.set('triggerType', trigger.type === 'CIVIL' ? 'CIVIL_DISRUPTION' : trigger.type);
     params.set('title', trigger.title || claimBaseType);
     params.set('amount', trigger.amount.toString());
-    
-    console.log("LatestTrigger: Redirecting to claims with context", { type: claimBaseType, title: trigger.title, amount: trigger.amount });
-    router.push(`/claims?${params.toString()}`);
+    params.set('triggerId', trigger.id);
+    params.set('zone', trigger.zone);
+
+    router.push(`/${language}/claims?${params.toString()}`);
   };
 
   return (
