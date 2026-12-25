@@ -194,3 +194,29 @@ export function classifySandboxPayoutSubject(
   }
   return { action: "unmapped", userId };
 }
+
+/**
+ * Normalizes and validates an operator-supplied list of changed source Clerk subjects
+ * for paginated `sandboxPayouts` verification. Fails closed if empty or containing
+ * blank or `|`-delimited entries.
+ */
+export function normalizeOldSubjects(
+  oldSubjects: ReadonlyArray<string>,
+): Set<string> {
+  const normalized = new Set<string>();
+  for (const raw of oldSubjects) {
+    const subject = raw.trim();
+    if (!subject || subject.includes("|")) {
+      throw new Error(
+        "oldSubjects must contain only non-empty Clerk subjects without '|'",
+      );
+    }
+    normalized.add(subject);
+  }
+  if (normalized.size === 0) {
+    throw new Error(
+      "oldSubjects must contain at least one changed source Clerk subject",
+    );
+  }
+  return normalized;
+}

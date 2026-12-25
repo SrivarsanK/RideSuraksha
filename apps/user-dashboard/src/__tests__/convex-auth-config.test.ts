@@ -6,6 +6,7 @@ import {
   buildClerkTokenIdentifier,
   classifySandboxPayoutSubject,
   normalizeClerkIssuerDomain,
+  normalizeOldSubjects,
   planUserIssuerReconciliation,
   validateSubjectMappings,
 } from '../../convex/issuer';
@@ -217,6 +218,19 @@ describe('Convex Clerk auth.config.ts and issuer utilities', () => {
       action: 'unmapped',
       userId: 'user_payout_only_omitted',
     });
+  });
+
+  it('normalizes and validates oldSubjects fail-closed for paginated payout verification', () => {
+    const normalized = normalizeOldSubjects(['  user_old_1 ', 'user_old_2', 'user_old_1']);
+    expect(Array.from(normalized)).toEqual(['user_old_1', 'user_old_2']);
+
+    expect(() => normalizeOldSubjects([])).toThrow(/at least one changed source Clerk subject/);
+    expect(() => normalizeOldSubjects(['user_old_1', '   '])).toThrow(
+      /non-empty Clerk subjects without '\|'/
+    );
+    expect(() => normalizeOldSubjects(['bad|subject'])).toThrow(
+      /non-empty Clerk subjects without '\|'/
+    );
   });
 
   it('keeps root convex/ and apps/user-dashboard/convex/ mirrored files identical', () => {

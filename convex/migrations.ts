@@ -4,6 +4,7 @@ import type { Id } from "./_generated/dataModel";
 import {
   classifySandboxPayoutSubject,
   normalizeClerkIssuerDomain,
+  normalizeOldSubjects,
   planUserIssuerReconciliation,
   validateSubjectMappings,
 } from "./issuer";
@@ -404,18 +405,15 @@ export const reconcileSandboxPayoutSubjects = internalMutation({
 });
 
 /**
- * Page-scoped verifier for `reconcileIssuerIdentities` and `reconcileSandboxPayoutSubjects`.
+ * Page-scoped, bounded verifier for `reconcileIssuerIdentities` over `users`.
  *
  * IMPORTANT: `pageInspectedUsers`, `pageRemainingOldIssuerUsers`, and `pageTargetIssuerUsers`
- * cover ONLY the current `users` page (`page.page`). Operators must iterate every page using
- * `continueCursor` until `isDone === true` and confirm `pageRemainingOldIssuerUsers === 0`
- * on every page.
+ * cover ONLY the current `users` page (`page.page`, bounded by `batchSize`, max 500).
+ * Operators must iterate every page using `continueCursor` until `isDone === true` and
+ * confirm `pageRemainingOldIssuerUsers === 0` on every page.
  *
- * When `oldSubjects` is provided (required for subject-changing cutovers), leftover
- * `sandboxPayouts` under those old subjects are scanned once on the final page
- * (`page.isDone === true`), setting `payoutCheckPerformed: true` and returning the exact
- * `remainingOldSubjectPayouts` count; otherwise `payoutCheckPerformed` is `false` and
- * `remainingOldSubjectPayouts` is `null` so an unperformed scan is never mistaken for `0`.
+ * For subject-changing cutovers or rollbacks (where at least one subject changed), also
+ * paginate `verifySandboxPayoutReconciliationComplete` across `sandboxPayouts`.
  */
 export const verifyIssuerReconciliationComplete = internalQuery({
   args: {
@@ -423,7 +421,6 @@ export const verifyIssuerReconciliationComplete = internalQuery({
     toIssuer: v.string(),
     batchSize: v.optional(v.number()),
     cursor: v.optional(v.union(v.string(), v.null())),
-    oldSubjects: v.optional(v.array(v.string())),
   },
   handler: async (ctx, args) => {
     const normalizedFromIssuer = normalizeClerkIssuerDomain(
@@ -440,7 +437,11 @@ export const verifyIssuerReconciliationComplete = internalQuery({
 
     const fromPrefix = `${normalizedFromIssuer}|`;
     const toPrefix = `${normalizedToIssuer}|`;
-    const limit = Math.min(Math.max(args.batchSize ?? 200, 1), 500);
+    const requested = args.batchSize;
+    const limit =
+      typeof requested === "number" && Number.isFinite(requested)
+        ? Math.min(Math.max(Math.trunc(requested), 1), 500)
+        : 200;
     const page = await ctx.db.query("users").paginate({
       numItems: limit,
       cursor: args.cursor ?? null,
@@ -456,37 +457,57 @@ export const verifyIssuerReconciliationComplete = internalQuery({
       }
     }
 
-    const normalizedOldSubjects =
-      args.oldSubjects && args.oldSubjects.length > 0
-        ? Array.from(
-            new Set(
-              args.oldSubjects
-                .map((s) => s.trim())
-                .filter((s) => s.length > 0),
-            ),
-          )
-        : [];
-
-    let payoutCheckPerformed = false;
-    let remainingOldSubjectPayouts: number | null = null;
-    if (page.isDone && normalizedOldSubjects.length > 0) {
-      payoutCheckPerformed = true;
-      remainingOldSubjectPayouts = 0;
-      for (const oldSubject of normalizedOldSubjects) {
-        const leftover = await ctx.db
-          .query("sandboxPayouts")
-          .withIndex("by_userId", (q) => q.eq("userId", oldSubject))
-          .collect();
-        remainingOldSubjectPayouts += leftover.length;
-      }
-    }
-
     return {
       pageInspectedUsers: page.page.length,
       pageRemainingOldIssuerUsers,
       pageTargetIssuerUsers,
-      payoutCheckPerformed,
-      remainingOldSubjectPayouts,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+/**
+ * Cursor-paginated, strictly page-bounded verifier for `reconcileSandboxPayoutSubjects`
+ * over `sandboxPayouts`.
+ *
+ * Reads at most `batchSize` (max 500) `sandboxPayouts` rows per invocation so verification
+ * stays bounded by page size regardless of how many subjects changed, avoiding Convex
+ * single-transaction read limits. Pass every changed source subject (`fromSubject !== toSubject`,
+ * excluding self-mappings) in `oldSubjects` and iterate using `continueCursor` until
+ * `isDone === true`, confirming `pageRemainingOldSubjectPayouts === 0` on every page.
+ */
+export const verifySandboxPayoutReconciliationComplete = internalQuery({
+  args: {
+    oldSubjects: v.array(v.string()),
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+  },
+  handler: async (ctx, args) => {
+    const oldSubjectSet = normalizeOldSubjects(args.oldSubjects);
+    const requested = args.batchSize;
+    const limit =
+      typeof requested === "number" && Number.isFinite(requested)
+        ? Math.min(Math.max(Math.trunc(requested), 1), 500)
+        : 200;
+    const page = await ctx.db.query("sandboxPayouts").paginate({
+      numItems: limit,
+      cursor: args.cursor ?? null,
+    });
+
+    let pageRemainingOldSubjectPayouts = 0;
+    const remainingSubjects = new Set<string>();
+    for (const payout of page.page) {
+      if (oldSubjectSet.has(payout.userId)) {
+        pageRemainingOldSubjectPayouts += 1;
+        remainingSubjects.add(payout.userId);
+      }
+    }
+
+    return {
+      pageInspectedPayouts: page.page.length,
+      pageRemainingOldSubjectPayouts,
+      pageRemainingOldSubjects: Array.from(remainingSubjects),
       isDone: page.isDone,
       continueCursor: page.continueCursor,
     };
