@@ -49,3 +49,32 @@ describe('Parametric threshold helpers', () => {
     expect(AQI_THRESHOLD).toBe(300);
   });
 });
+
+describe('Dashboard pause generation fence', () => {
+  it('rejects stale GET pause snapshots that started before a newer zone:status event', async () => {
+    const { useDashboardStore } = await import('@/store/dashboardStore');
+    const store = useDashboardStore.getState();
+
+    // Capture generation before GET starts
+    const genBeforeGet = useDashboardStore.getState().pauseGen;
+
+    // A newer SSE zone:status event pauses CH-RED-01 while the GET is still in flight
+    store.setZonePaused('CH-RED-01', true);
+    expect(useDashboardStore.getState().pausedZones.has('CH-RED-01')).toBe(true);
+    expect(useDashboardStore.getState().pauseGen).toBe(genBeforeGet + 1);
+
+    // Stale GET completes with empty paused list and older generation -> must be rejected
+    store.reconcilePausedZones([], genBeforeGet);
+    expect(useDashboardStore.getState().pausedZones.has('CH-RED-01')).toBe(true);
+
+    // Fresh authoritative GET started at current generation -> must be applied
+    const genFresh = useDashboardStore.getState().pauseGen;
+    store.reconcilePausedZones(['CH-RED-01', 'CH-ORG-01'], genFresh);
+    expect(useDashboardStore.getState().pausedZones.has('CH-RED-01')).toBe(true);
+    expect(useDashboardStore.getState().pausedZones.has('CH-ORG-01')).toBe(true);
+
+    // Reconnect snapshot showing unpaused state with matching generation restores cleanly
+    store.reconcilePausedZones([], genFresh);
+    expect(useDashboardStore.getState().pausedZones.size).toBe(0);
+  });
+});

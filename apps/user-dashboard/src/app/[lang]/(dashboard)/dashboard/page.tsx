@@ -23,7 +23,7 @@ import { DashboardAPI } from "@/lib/api/dashboard";
 import { DashboardSummary } from "@/lib/types/dashboard";
 
 export default function WorkerDashboardPage() {
-  const { user } = useUser();
+  const { user, isLoaded } = useUser();
   const [data, setData] = useState<DashboardSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -31,14 +31,20 @@ export default function WorkerDashboardPage() {
   const [updating, setUpdating] = useState(false);
 
   useEffect(() => {
+    if (!isLoaded) return;
+    let active = true;
     const fetchData = async () => {
       setLoading(true);
-      const summary = await DashboardAPI.getSummary();
+      const summary = await DashboardAPI.getSummary(user?.id);
+      if (!active) return;
       setData(summary);
       setLoading(false);
     };
-    fetchData();
-  }, []);
+    void fetchData();
+    return () => {
+      active = false;
+    };
+  }, [isLoaded, user?.id]);
 
   useEffect(() => {
     if (!loading && data) {

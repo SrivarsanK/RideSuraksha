@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { MapPin, Globe, ShieldCheck, RefreshCcw } from 'lucide-react';
 import { cn } from '@/lib/utils';
@@ -64,6 +64,7 @@ export function ZoneRiskMap({ className }: { className?: string }) {
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [tierFilter, setTierFilter] = useState<'ALL' | ZoneTier>('ALL');
   const [refreshing, setRefreshing] = useState(false);
+  const [manualRefreshNonce, setManualRefreshNonce] = useState(0);
   const refreshVersion = useDashboardStore((s) => s.refreshVersion);
   const reconcilePausedZones = useDashboardStore((s) => s.reconcilePausedZones);
   const requestGenRef = useRef(0);
@@ -77,57 +78,45 @@ export function ZoneRiskMap({ className }: { className?: string }) {
     };
   }, []);
 
-  const runZonesFetch = useCallback(async () => {
-    const gen = ++requestGenRef.current;
-    try {
-      const resp = await getChennaiZonesLive();
-      if (!mountedRef.current || gen !== requestGenRef.current) return;
-      if (resp.zones.length > 0) {
-        setZones(resp.zones);
-        setOracleSource(resp.oracle_source);
-        setRefreshError(null);
-        if (resp.oracle_source !== 'open-meteo-direct-fallback') {
-          reconcilePausedZones(
-            resp.zones.filter((z) => z.issuances_paused).map((z) => z.id)
-          );
-        }
-      }
-    } catch {
-      if (!mountedRef.current || gen !== requestGenRef.current) return;
-      setRefreshError('Live telemetry refresh failed; retaining last loaded snapshot');
-    } finally {
-      if (mountedRef.current && gen === requestGenRef.current) {
-        setRefreshing(false);
-      }
-    }
-  }, [reconcilePausedZones]);
-
   const handleManualRefresh = () => {
     setRefreshing(true);
-    void runZonesFetch();
+    setManualRefreshNonce((n) => n + 1);
   };
 
   useEffect(() => {
     const gen = ++requestGenRef.current;
+    const pauseGenAtStart = useDashboardStore.getState().pauseGen;
+    let active = true;
+
     getChennaiZonesLive()
       .then((resp) => {
-        if (!mountedRef.current || gen !== requestGenRef.current) return;
+        if (!active || !mountedRef.current || gen !== requestGenRef.current) return;
         if (resp.zones.length > 0) {
           setZones(resp.zones);
           setOracleSource(resp.oracle_source);
           setRefreshError(null);
           if (resp.oracle_source !== 'open-meteo-direct-fallback') {
             reconcilePausedZones(
-              resp.zones.filter((z) => z.issuances_paused).map((z) => z.id)
+              resp.zones.filter((z) => z.issuances_paused).map((z) => z.id),
+              pauseGenAtStart
             );
           }
         }
       })
       .catch(() => {
-        if (!mountedRef.current || gen !== requestGenRef.current) return;
+        if (!active || !mountedRef.current || gen !== requestGenRef.current) return;
         setRefreshError('Live telemetry refresh failed; retaining last loaded snapshot');
+      })
+      .finally(() => {
+        if (mountedRef.current && gen === requestGenRef.current) {
+          setRefreshing(false);
+        }
       });
-  }, [reconcilePausedZones, refreshVersion]);
+
+    return () => {
+      active = false;
+    };
+  }, [reconcilePausedZones, refreshVersion, manualRefreshNonce]);
 
   const counts = {
     ALL: zones.length,

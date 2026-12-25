@@ -240,6 +240,30 @@
     "auditFraudOutcomeLabel": "Fraud Rule Outcome",
     "auditSimulatedPreviewLabel": "Simulated Payout Preview",
     "auditLocalOnlyFooter": "Recorded in browser sandbox history only. No real-money settlement was executed.",
-    "sandboxFilingBadge": "Sandbox Filing (Local Preview)"
+    "sandboxFilingBadge": "Sandbox Filing (Local Preview)",
+    "auditMissingSessionTitle": "Claim Handoff Unavailable",
+    "auditMissingSessionBody": "No active pending draft or recorded sandbox receipt was found for this session. Start a new sandbox evaluation from Claims.",
+    "auditStartNewClaim": "Start New Claim",
+    "auditRecoveredTitle": "Recorded Sandbox Receipt",
+    "auditRecoveredNotice": "Previously Recorded · No Duplicate Submission Created",
+    "auditExistingReceiptTitle": "Existing Trigger Receipt",
+    "auditExistingReceiptNotice": "A sandbox claim was already recorded for this trigger · Showing existing receipt",
+    "auditExistingReceiptFooter": "Showing the original recorded sandbox receipt for this trigger. No duplicate filing or real payout was created.",
+    "auditNotEvaluatedFooter": "Sandbox claim recorded locally. Oracle fraud rule evaluation was unavailable. No real money was disbursed.",
+    "auditZoneLabel": "Corridor Zone"
+  },
+  "history": {
+    "eventRainfall": "Heavy Rain Event",
+    "eventAqi": "Air Quality Event",
+    "eventHeat": "Heat Index Event",
+    "eventFlood": "Flood Alert Event",
+    "eventCivil": "Civil Disruption Event",
+    "eventParametric": "Parametric Event",
+    "statusOracleActive": "Oracle Trigger Active",
+    "statusOracleResolved": "Oracle Watch / Resolved",
+    "statusSandboxApproved": "Sandbox Filing (Approved)",
+    "statusSandboxManualAudit": "Sandbox Filing (Manual Audit)",
+    "statusSandboxRejected": "Sandbox Filing (Rejected)",
+    "statusSandboxPending": "Sandbox Filing (Not Evaluated)"
   }
 }

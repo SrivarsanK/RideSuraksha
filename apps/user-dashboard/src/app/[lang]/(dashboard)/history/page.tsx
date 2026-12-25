@@ -1,12 +1,13 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { History, Search, Filter, Download, TrendingUp, Zap, ArrowUpRight, IndianRupee, MapPin, ShieldCheck } from "lucide-react";
+import { useUser } from "@clerk/nextjs";
+import { History, Filter, Download, TrendingUp, Zap, ArrowUpRight, IndianRupee, MapPin, ShieldCheck } from "lucide-react";
 import { Translate } from "@/components/ui/translate";
+import { useLanguage } from "@/contexts/LanguageContext";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
 import { TriggerService, TriggerEvent, type FiledSandboxClaim } from "@/lib/api";
 import { Skeleton } from "@/components/ui/skeleton";
 import { motion, AnimatePresence } from "framer-motion";
@@ -19,8 +20,38 @@ interface HistoryLedgerEntry {
   timestamp: string | Date;
   amount: number;
   isLocalFiling: boolean;
-  statusLabel: string;
+  statusKey: string;
   isPositiveStatus: boolean;
+}
+
+function getSandboxStatusKey(fraudOutcome: string): string {
+  switch (fraudOutcome) {
+    case "APPROVED":
+      return "history.statusSandboxApproved";
+    case "MANUAL_AUDIT":
+      return "history.statusSandboxManualAudit";
+    case "REJECTED":
+      return "history.statusSandboxRejected";
+    default:
+      return "history.statusSandboxPending";
+  }
+}
+
+function getTriggerLabelKey(type: string): string {
+  switch (type) {
+    case "RAINFALL":
+      return "history.eventRainfall";
+    case "AQI":
+      return "history.eventAqi";
+    case "HEAT_INDEX":
+      return "history.eventHeat";
+    case "FLOOD":
+      return "history.eventFlood";
+    case "CIVIL_DISRUPTION":
+      return "history.eventCivil";
+    default:
+      return "history.eventParametric";
+  }
 }
 
 function escapeCsvCell(value: string | number): string {
@@ -39,17 +70,22 @@ function escapeHtml(value: string | number): string {
 }
 
 export default function PayoutHistoryPage() {
+  const { user, isLoaded } = useUser();
+  const { t } = useLanguage();
   const [loading, setLoading] = useState(true);
   const [events, setEvents] = useState<HistoryLedgerEntry[]>([]);
-  const [searchQuery, setSearchQuery] = useState("");
+  const [searchQuery] = useState("");
 
   useEffect(() => {
+    if (!isLoaded) return;
+    let active = true;
     const fetchHistory = async () => {
       setLoading(true);
       const [remoteTriggers, filedClaims] = await Promise.all([
         TriggerService.getTriggers(50),
-        Promise.resolve(TriggerService.getFiledSandboxClaims()),
+        Promise.resolve(TriggerService.getFiledSandboxClaims(user?.id)),
       ]);
+      if (!active) return;
 
       const localRows: HistoryLedgerEntry[] = filedClaims.map((c: FiledSandboxClaim) => ({
         id: c.id,
@@ -58,7 +94,7 @@ export default function PayoutHistoryPage() {
         timestamp: c.timestamp,
         amount: c.amount,
         isLocalFiling: true,
-        statusLabel: `Sandbox Filing (${c.fraudOutcome})`,
+        statusKey: getSandboxStatusKey(c.fraudOutcome),
         isPositiveStatus: c.fraudOutcome === "APPROVED",
       }));
 
@@ -69,14 +105,15 @@ export default function PayoutHistoryPage() {
         timestamp: e.timestamp,
         amount: e.metadata?.payoutAmount || 0,
         isLocalFiling: false,
-        statusLabel: e.status === "ACTIVE" ? "Oracle Trigger Active" : "Oracle Watch / Resolved",
+        statusKey:
+          e.status === "ACTIVE" ? "history.statusOracleActive" : "history.statusOracleResolved",
         isPositiveStatus: e.status === "ACTIVE",
       }));
 
       setEvents([...localRows, ...remoteRows]);
       setLoading(false);
     };
-    fetchHistory();
+    void fetchHistory();
 
     // Premium entrance animation
     const tl = anime.timeline({
@@ -103,7 +140,11 @@ export default function PayoutHistoryPage() {
       opacity: [0, 1],
       delay: anime.stagger(50)
     }, '-=600');
-  }, []);
+
+    return () => {
+      active = false;
+    };
+  }, [isLoaded, user?.id]);
 
   const totalProtected = events.reduce((sum, event) => sum + (event.amount || 0), 0);
   const filteredEvents = events.filter(e => 
@@ -118,17 +159,6 @@ export default function PayoutHistoryPage() {
     });
   };
 
-  const getTriggerLabel = (type: string) => {
-    switch (type) {
-      case 'RAINFALL': return "Heavy Rain Event";
-      case 'AQI': return "Air Quality Event";
-      case 'HEAT_INDEX': return "Heat Index Event";
-      case 'FLOOD': return "Flood Alert Event";
-      case 'CIVIL_DISRUPTION': return "Civil Disruption Event";
-      default: return "Parametric Event";
-    }
-  };
-
   const [isExporting, setIsExporting] = useState(false);
 
   const handleDownload = (format: 'pdf' | 'csv') => {
@@ -139,10 +169,10 @@ export default function PayoutHistoryPage() {
       const headers = ["ID", "Source", "Type", "Zone", "Status", "Simulated Amount INR", "Timestamp"];
       const rows = events.map((e) => [
         escapeCsvCell(e.id),
-        escapeCsvCell(e.isLocalFiling ? "Sandbox Filing (Local)" : "Oracle Telemetry"),
-        escapeCsvCell(e.triggerType),
+        escapeCsvCell(e.isLocalFiling ? t("claims.sandboxFilingBadge") : "Oracle Telemetry"),
+        escapeCsvCell(t(getTriggerLabelKey(e.triggerType))),
         escapeCsvCell(e.zoneId),
-        escapeCsvCell(e.statusLabel),
+        escapeCsvCell(t(e.statusKey)),
         escapeCsvCell(e.amount),
         escapeCsvCell(new Date(e.timestamp).toISOString()),
       ]);
@@ -229,11 +259,11 @@ export default function PayoutHistoryPage() {
                 ${events.map((e) => `
                   <tr>
                     <td>${escapeHtml(e.id)}</td>
-                    <td>${escapeHtml(e.isLocalFiling ? 'Sandbox Filing' : 'Oracle Event')}</td>
-                    <td>${escapeHtml(getTriggerLabel(e.triggerType))}</td>
+                    <td>${escapeHtml(e.isLocalFiling ? t("claims.sandboxFilingBadge") : 'Oracle Event')}</td>
+                    <td>${escapeHtml(t(getTriggerLabelKey(e.triggerType)))}</td>
                     <td>${escapeHtml(e.zoneId)}</td>
                     <td>${escapeHtml(new Date(e.timestamp).toISOString())}</td>
-                    <td><span class="status">${escapeHtml(e.statusLabel)}</span></td>
+                    <td><span class="status">${escapeHtml(t(e.statusKey))}</span></td>
                     <td class="amount">₹${escapeHtml(e.amount)}</td>
                   </tr>
                 `).join('')}
@@ -449,7 +479,7 @@ export default function PayoutHistoryPage() {
                         {event.isLocalFiling ? (
                           <Translate text="claims.sandboxFilingBadge" />
                         ) : (
-                          event.statusLabel
+                          <Translate text={event.statusKey} />
                         )}
                       </Badge>
                       <span className="text-[11px] font-black text-white/30 uppercase tracking-[0.2em] italic">
@@ -460,7 +490,7 @@ export default function PayoutHistoryPage() {
                    <div className="flex flex-col md:flex-row items-start md:items-end justify-between gap-8">
                       <div className="space-y-3">
                         <h5 className="text-3xl font-display font-black text-white tracking-tighter uppercase group-hover/item:text-primary transition-colors italic leading-none">
-                            <Translate text={getTriggerLabel(event.triggerType)} />
+                            <Translate text={getTriggerLabelKey(event.triggerType)} />
                         </h5>
                         <div className="flex items-center gap-4">
                            <div className="flex items-center gap-2 text-white/40">
@@ -473,7 +503,7 @@ export default function PayoutHistoryPage() {
                            <div className="flex items-center gap-2 text-primary/60">
                               <ShieldCheck className="w-3.5 h-3.5" />
                               <p className="text-[10px] font-black uppercase tracking-widest leading-none pt-0.5">
-                                 {event.statusLabel}
+                                 <Translate text={event.statusKey} />
                               </p>
                            </div>
                         </div>

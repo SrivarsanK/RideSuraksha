@@ -36,14 +36,17 @@ interface HeaderNotification {
 }
 
 export function AppHeader() {
-  const { user } = useUser();
+  const { user, isLoaded } = useUser();
   const isMobile = useIsMobile();
   const [notifications, setNotifications] = useState<HeaderNotification[]>([]);
 
   useEffect(() => {
+    if (!isLoaded) return;
+    let active = true;
     async function fetchNotifications() {
       try {
-        const summary = await DashboardAPI.getSummary();
+        const summary = await DashboardAPI.getSummary(user?.id);
+        if (!active) return;
         const realNotifications: HeaderNotification[] = [];
         let idCount = 1;
 
@@ -89,12 +92,15 @@ export function AppHeader() {
       }
     }
 
-    fetchNotifications();
+    void fetchNotifications();
     
     // Refresh notifications every 30 seconds
-    const interval = setInterval(fetchNotifications, 30000);
-    return () => clearInterval(interval);
-  }, []);
+    const interval = setInterval(() => void fetchNotifications(), 30000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, [isLoaded, user?.id]);
 
   const [showNotifications, setShowNotifications] = useState(false);
   const unreadCount = notifications.filter(n => n.unread).length;

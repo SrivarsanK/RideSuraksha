@@ -32,6 +32,7 @@ export function LatestTrigger({ trigger, upiId }: LatestTriggerProps) {
     
     const params = new URLSearchParams();
     params.set('type', claimBaseType);
+    params.set('triggerType', trigger.type === 'CIVIL' ? 'CIVIL_DISRUPTION' : trigger.type);
     params.set('title', trigger.title || claimBaseType);
     params.set('amount', trigger.amount.toString());
     params.set('triggerId', trigger.id);

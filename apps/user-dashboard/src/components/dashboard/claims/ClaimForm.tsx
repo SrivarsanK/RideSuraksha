@@ -3,6 +3,7 @@
 import React, { useState, useRef } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useSearchParams, useRouter } from "next/navigation";
+import { useUser } from "@clerk/nextjs";
 import { 
   Upload, FileText, CheckCircle, AlertCircle, 
   Video, X, Trash2, Shield, Info
@@ -13,8 +14,29 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Translate } from "@/components/ui/translate";
 import { useLanguage } from "@/contexts/LanguageContext";
+import { getPendingClaimStorageKey, type TriggerEvent } from "@/lib/api";
 
 import type { Claim } from "./ClaimHistory";
+
+const VALID_TRIGGER_TYPES = new Set<TriggerEvent["triggerType"]>([
+  "RAINFALL",
+  "AQI",
+  "HEAT_INDEX",
+  "FLOOD",
+  "CIVIL_DISRUPTION",
+]);
+
+function resolveTriggerType(
+  rawParam: string | null,
+  claimType: string
+): TriggerEvent["triggerType"] {
+  if (rawParam && VALID_TRIGGER_TYPES.has(rawParam as TriggerEvent["triggerType"])) {
+    return rawParam as TriggerEvent["triggerType"];
+  }
+  if (claimType === "Bad Air Quality") return "AQI";
+  if (claimType === "Others") return "CIVIL_DISRUPTION";
+  return "RAINFALL";
+}
 
 const claimTypes = [
   "Weather Disruption",
@@ -25,9 +47,11 @@ const claimTypes = [
 export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { user, isLoaded } = useUser();
   const { t } = useLanguage();
   const typeParam = searchParams.get('type');
   const titleParam = searchParams.get('title');
+  const triggerTypeParam = searchParams.get('triggerType');
 
   const [video, setVideo] = useState<File | null>(null);
   const [reason, setReason] = useState("");
@@ -60,7 +84,31 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
       const amount = Number((searchParams.get('amount') || '500').replace(/[^\d.]/g, '')) || 500;
       const triggerId = searchParams.get('triggerId') || '';
       const zone = searchParams.get('zone') || 'CH-ORG-01';
+      const triggerType = resolveTriggerType(triggerTypeParam, claimType);
       const claimId = `SBX-${Date.now().toString(36).toUpperCase()}`;
+
+      // Keep worker free-text explanation out of the navigation URL; hand off transiently
+      // via worker-scoped sessionStorage keyed by opaque claimId, and abort navigation if
+      // browser storage blocks the handoff so audit never falls back to default values.
+      const pendingPayload = {
+        claimId,
+        title: titleParam || claimType,
+        amount,
+        zone,
+        triggerType,
+        reason: reason.trim().slice(0, 500),
+        triggerId: triggerId || undefined,
+      };
+      try {
+        sessionStorage.setItem(
+          getPendingClaimStorageKey(claimId, user?.id),
+          JSON.stringify(pendingPayload)
+        );
+      } catch {
+        setSubmitError(t("claims.auditStorageError"));
+        setIsSubmitting(false);
+        return;
+      }
 
       onSuccess({
         id: claimId,
@@ -71,21 +119,6 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
         videoName: video.name,
         amountRequested: `₹${amount}`,
       });
-
-      // Keep worker free-text explanation out of the navigation URL; hand off via sessionStorage keyed by opaque claimId.
-      const pendingPayload = {
-        claimId,
-        title: titleParam || claimType,
-        amount,
-        zone,
-        reason: reason.trim().slice(0, 500),
-        triggerId: triggerId || undefined,
-      };
-      try {
-        sessionStorage.setItem(`RideSuraksha_pending_claim_${claimId}`, JSON.stringify(pendingPayload));
-      } catch {
-        // If sessionStorage is blocked, audit page falls back to non-PII defaults without placing reason in URL.
-      }
 
       // Single persistence owner is /claims/audit (idempotent by claimId/triggerId).
       router.push(`/claims/audit?claimId=${encodeURIComponent(claimId)}`);
@@ -251,7 +284,7 @@ export function ClaimForm({ onSuccess }: { onSuccess: (claim: Claim) => void }) 
 
           <Button 
             type="submit"
-            disabled={!video || !reason || isSubmitting || isSuccess}
+            disabled={!isLoaded || !video || !reason || isSubmitting || isSuccess}
             className={`w-full h-16 rounded-full uppercase font-black text-[11px] tracking-[0.3em] italic transition-all relative overflow-hidden border-none ${
               isSuccess 
                 ? "bg-emerald-500 hover:bg-emerald-600 shadow-[0_12px_32px_-8px_rgba(16,185,129,0.4)]" 

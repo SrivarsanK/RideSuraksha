@@ -11,7 +11,7 @@ For **pre-existing Convex deployments** that still hold legacy onboarding docume
 2. Export a Convex snapshot backup (`npx convex export --prod --path backup-pre-v1.zip`). Note: once deleted in Stage 2, legacy KYC files (`pancardStorageId`, `selfieStorageId`) are intentionally unrecoverable for UIDAI compliance.
 
 ### Stage 1: Deploy Compatible Intermediate Migration Stage
-Before pushing the tightened schema, temporarily deploy `migrations.ts` alongside an intermediate schema that marks legacy `users` fields optional (`v.optional(v.any())`) so `npx convex deploy --prod` publishes `migrations:stripLegacyUserFields`, `migrations:verifyLegacyCleanupComplete`, and `migrations:backfillZoneTiers` without failing validation on existing records.
+Before pushing the tightened schema, temporarily deploy `migrations.ts` alongside an intermediate schema that marks legacy `users` fields optional (`v.optional(v.any())`) so `npx convex deploy` publishes `migrations:stripLegacyUserFields`, `migrations:verifyLegacyCleanupComplete`, and `migrations:backfillZoneTiers` without failing validation on existing records.
 
 ### Stage 2: Run Cursor-Paginated Cleanup & Verify Zero Remaining Legacy Records
 Loop `migrations:stripLegacyUserFields` against the target deployment (`--prod` for production) passing `continueCursor` from each response until `isDone === true` and `failedUserIds.length === 0`:
@@ -40,7 +40,7 @@ npx convex run --prod migrations:backfillZoneTiers '{"defaultTier": "ORANGE", "b
 ### Stage 3: Deploy Tightened Schema
 Once `verifyLegacyCleanupComplete` confirms `remainingLegacyUsers === 0` across all pages:
 ```bash
-npx convex deploy --prod
+npx convex deploy
 ```
 
 ## Rollback & Forward Recovery Policy

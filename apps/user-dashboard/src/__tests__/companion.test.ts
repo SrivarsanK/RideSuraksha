@@ -5,6 +5,10 @@ import {
   estimateSandboxPremium,
 } from '@/data/chennaiZones';
 import {
+  getPendingClaimStorageKey,
+  getWorkerClaimsStorageKey,
+} from '@/lib/api';
+import {
   mapTriggerEventsToClaims,
   selectEligibleLatestTrigger,
 } from '@/lib/api/dashboard';
@@ -28,6 +32,25 @@ describe('Bilingual EN/TA companion integrity', () => {
     expect(enKeys).toEqual(taKeys);
     expect(enKeys.some((k) => k.toLowerCase().includes('aadhaar'))).toBe(false);
     expect(enKeys.some((k) => k.toLowerCase().includes('pancard'))).toBe(false);
+    expect(enKeys).toContain('history.eventRainfall');
+    expect(enKeys).toContain('history.statusOracleActive');
+    expect(enKeys).toContain('history.statusSandboxApproved');
+    expect(enKeys).toContain('claims.auditRecoveredTitle');
+    expect(enKeys).toContain('claims.auditMissingSessionTitle');
+  });
+
+  it('scopes browser sandbox ledger and pending handoff keys per signed-in worker', () => {
+    expect(getWorkerClaimsStorageKey('user_alpha')).toBe('RideSuraksha_filed_claims_user_alpha');
+    expect(getWorkerClaimsStorageKey('user_beta')).toBe('RideSuraksha_filed_claims_user_beta');
+    expect(getWorkerClaimsStorageKey('user_alpha')).not.toBe(
+      getWorkerClaimsStorageKey('user_beta')
+    );
+    expect(getPendingClaimStorageKey('SBX-1', 'user_alpha')).toBe(
+      'RideSuraksha_pending_claim_user_alpha_SBX-1'
+    );
+    expect(getPendingClaimStorageKey('SBX-1', null)).toBe(
+      'RideSuraksha_pending_claim_anonymous_SBX-1'
+    );
   });
 
   it('tracks all 62 Chennai zones and matches Rust actuarial pricing parity', () => {
@@ -98,5 +121,88 @@ describe('Bilingual EN/TA companion integrity', () => {
     expect(tokenA).toBe(tokenB);
     expect(tokenA).toMatch(/^wkr_swi_[0-9a-f]{8}$/);
     expect(tokenA).not.toContain('99881');
+  });
+
+  it('returns the persisted receipt on duplicate trigger submission without storing free-text reason', async () => {
+    const store = new Map<string, string>();
+    const prevWindow = globalThis.window;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevFetch = globalThis.fetch;
+
+    Object.defineProperty(globalThis, 'window', {
+      value: {},
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      },
+      configurable: true,
+      writable: true,
+    });
+    globalThis.fetch = (async () =>
+      ({
+        ok: true,
+        json: async () => ({ outcome: 'APPROVED' }),
+      }) as Response) as typeof fetch;
+
+    try {
+      const { DashboardAPI } = await import('@/lib/api/dashboard');
+      const { TriggerService } = await import('@/lib/api');
+
+      const first = await DashboardAPI.applyForClaim({
+        claimId: 'SBX-ORIG',
+        sourceTriggerId: 'TRG-99',
+        title: 'Heavy Rainfall',
+        amount: 800,
+        zone: 'CH-RED-01',
+        triggerType: 'RAINFALL',
+        userId: 'user_worker_1',
+      });
+      expect(first.success).toBe(true);
+      expect(first.replayedExisting).toBe(false);
+      expect(first.persistedClaim.id).toBe('SBX-ORIG');
+      expect(first.persistedClaim.amount).toBe(800);
+      expect('reason' in first.persistedClaim).toBe(false);
+
+      // Different user on same browser cannot see worker_1's receipt
+      expect(TriggerService.getFiledSandboxClaimById('SBX-ORIG', 'user_worker_2')).toBeUndefined();
+      expect(TriggerService.getFiledSandboxClaimById('SBX-ORIG', 'user_worker_1')?.amount).toBe(800);
+
+      // Re-submitting same sourceTriggerId with different amount replays the original receipt
+      const replay = await DashboardAPI.applyForClaim({
+        claimId: 'SBX-SECOND',
+        sourceTriggerId: 'TRG-99',
+        title: 'Different Title',
+        amount: 500,
+        zone: 'CH-ORG-01',
+        triggerType: 'RAINFALL',
+        userId: 'user_worker_1',
+      });
+      expect(replay.success).toBe(true);
+      expect(replay.replayedExisting).toBe(true);
+      expect(replay.recordId).toBe('SBX-ORIG');
+      expect(replay.persistedClaim.amount).toBe(800);
+      expect(replay.persistedClaim.zone).toBe('CH-RED-01');
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: prevLocalStorage,
+        configurable: true,
+        writable: true,
+      });
+      globalThis.fetch = prevFetch;
+    }
   });
 });

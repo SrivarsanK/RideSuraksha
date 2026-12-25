@@ -25,15 +25,17 @@ export function useReserveHealth() {
           setReserveHealth(mockReserveHealth);
           setError(null);
         } else {
+          const pauseGenAtStart = useDashboardStore.getState().pauseGen;
           const data = await getGlobalReserves();
           if (!active) return;
           hasLiveDataRef.current = true;
           setReserveHealth(data);
-          // Reconcile cached pause flags from the authoritative Oracle snapshot.
+          // Reconcile cached pause flags from the authoritative Oracle snapshot
+          // only if no newer zone:status event arrived after this GET started.
           const pausedIds = data.cities.flatMap((city) =>
             city.zones.filter((z) => z.issuancesPaused).map((z) => z.id)
           );
-          reconcilePausedZones(pausedIds);
+          reconcilePausedZones(pausedIds, pauseGenAtStart);
           setError(null);
         }
       } catch {

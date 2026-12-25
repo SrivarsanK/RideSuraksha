@@ -20,6 +20,7 @@ interface DashboardState {
 
   // UI & SSE sync state
   pausedZones: Set<string>;
+  pauseGen: number;
   selectedCity: City | 'ALL';
   socketConnected: boolean;
   refreshVersion: number;
@@ -38,7 +39,7 @@ interface DashboardState {
   resolveFraudAlert: (id: string, resolution: 'approve' | 'reject' | 'investigate') => void;
   setForecasts: (forecasts: ZoneForecast[]) => void;
   setZonePaused: (zoneId: string, paused: boolean) => void;
-  reconcilePausedZones: (pausedZoneIds: string[]) => void;
+  reconcilePausedZones: (pausedZoneIds: string[], expectedPauseGen: number) => void;
   toggleZonePause: (zoneId: string) => void;
   setSelectedCity: (city: City | 'ALL') => void;
   setSocketConnected: (connected: boolean) => void;
@@ -62,6 +63,7 @@ export const useDashboardStore = create<DashboardState>()(
       fraudAlerts: [],
       forecasts: [],
       pausedZones: new Set<string>(),
+      pauseGen: 0,
       selectedCity: 'ALL' as City | 'ALL',
       socketConnected: false,
       refreshVersion: 0,
@@ -134,15 +136,20 @@ export const useDashboardStore = create<DashboardState>()(
             const next = new Set(state.pausedZones);
             if (paused) next.add(zoneId);
             else next.delete(zoneId);
-            return { pausedZones: next, lastUpdated: new Date() };
+            return { pausedZones: next, pauseGen: state.pauseGen + 1, lastUpdated: new Date() };
           },
           false,
           'setZonePaused'
         ),
 
-      reconcilePausedZones: (pausedZoneIds) =>
+      reconcilePausedZones: (pausedZoneIds, expectedPauseGen) =>
         set(
-          { pausedZones: new Set(pausedZoneIds), lastUpdated: new Date() },
+          (state) => {
+            if (state.pauseGen !== expectedPauseGen) {
+              return state;
+            }
+            return { pausedZones: new Set(pausedZoneIds), lastUpdated: new Date() };
+          },
           false,
           'reconcilePausedZones'
         ),
@@ -156,7 +163,11 @@ export const useDashboardStore = create<DashboardState>()(
             } else {
               newPaused.add(zoneId);
             }
-            return { pausedZones: newPaused, lastUpdated: new Date() };
+            return {
+              pausedZones: newPaused,
+              pauseGen: state.pauseGen + 1,
+              lastUpdated: new Date(),
+            };
           },
           false,
           'toggleZonePause'

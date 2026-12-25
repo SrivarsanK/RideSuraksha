@@ -26,7 +26,19 @@ export interface FiledSandboxClaim {
   timestamp: string;
   amount: number;
   fraudOutcome: string;
-  reason?: string;
+}
+
+function normalizeUserScope(userId?: string | null): string {
+  const trimmed = typeof userId === 'string' ? userId.trim() : '';
+  return trimmed.length > 0 ? trimmed : 'anonymous';
+}
+
+export function getWorkerClaimsStorageKey(userId?: string | null): string {
+  return `RideSuraksha_filed_claims_${normalizeUserScope(userId)}`;
+}
+
+export function getPendingClaimStorageKey(claimId: string, userId?: string | null): string {
+  return `RideSuraksha_pending_claim_${normalizeUserScope(userId)}_${claimId}`;
 }
 
 export interface MonitoredZoneItem {
@@ -100,16 +112,23 @@ export class TriggerService {
     }
   }
 
-  static getFiledSandboxClaims(): FiledSandboxClaim[] {
+  static getFiledSandboxClaims(userId?: string | null): FiledSandboxClaim[] {
     if (typeof window === 'undefined') return [];
     try {
-      const filedRaw = localStorage.getItem('RideSuraksha_filed_claims');
+      const filedRaw = localStorage.getItem(getWorkerClaimsStorageKey(userId));
       if (!filedRaw) return [];
       const parsed = JSON.parse(filedRaw);
       return Array.isArray(parsed) ? (parsed as FiledSandboxClaim[]) : [];
     } catch {
       return [];
     }
+  }
+
+  static getFiledSandboxClaimById(
+    claimId: string,
+    userId?: string | null
+  ): FiledSandboxClaim | undefined {
+    return this.getFiledSandboxClaims(userId).find((item) => item.id === claimId);
   }
 
   static async getZones(): Promise<MonitoredZoneItem[]> {

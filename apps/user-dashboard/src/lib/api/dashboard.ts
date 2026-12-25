@@ -1,4 +1,9 @@
-import { TriggerService, TriggerEvent, type FiledSandboxClaim } from "../api";
+import {
+  TriggerService,
+  TriggerEvent,
+  type FiledSandboxClaim,
+  getWorkerClaimsStorageKey,
+} from "../api";
 import { DashboardSummary, UserPolicy, ClaimHistoryItem } from "../types/dashboard";
 
 const ORACLE_API_URL = (
@@ -65,10 +70,10 @@ export function selectEligibleLatestTrigger(
 }
 
 export class DashboardAPI {
-  static async getSummary(): Promise<DashboardSummary> {
+  static async getSummary(userId?: string | null): Promise<DashboardSummary> {
     try {
       const remoteTriggers = await TriggerService.getTriggers(8);
-      const filedClaims = TriggerService.getFiledSandboxClaims();
+      const filedClaims = TriggerService.getFiledSandboxClaims(userId);
 
       const localClaimItems: ClaimHistoryItem[] = filedClaims.map((c) => ({
         id: c.id,
@@ -145,16 +150,19 @@ export class DashboardAPI {
   static async applyForClaim(claimData: {
     claimId?: string;
     sourceTriggerId?: string;
+    title?: string;
     amount: number;
     zone: string;
-    reason: string;
     triggerType?: TriggerEvent["triggerType"];
+    userId?: string | null;
   }): Promise<{
     success: boolean;
     message: string;
     simulated: boolean;
     fraudOutcome: string;
     recordId: string;
+    persistedClaim: FiledSandboxClaim;
+    replayedExisting: boolean;
   }> {
     let fraudOutcome = "NOT_EVALUATED";
     try {
@@ -179,25 +187,28 @@ export class DashboardAPI {
     }
 
     const recordId = claimData.claimId || `SBX-${Date.now().toString(36).toUpperCase()}`;
+    // Store only non-sensitive claim metadata scoped to the signed-in worker; never persist
+    // free-text explanations in long-lived browser storage.
     const newClaim: FiledSandboxClaim = {
       id: recordId,
       sourceTriggerId: claimData.sourceTriggerId,
-      title: "Sandbox Parametric Claim",
+      title: claimData.title?.trim() || "Sandbox Parametric Claim",
       type: claimData.triggerType || "RAINFALL",
       amount: claimData.amount,
       timestamp: new Date().toISOString(),
       zone: claimData.zone,
       fraudOutcome,
-      reason: claimData.reason,
     };
 
-    let persistedId = recordId;
-    let persistedOutcome = fraudOutcome;
+    let persistedClaim: FiledSandboxClaim = newClaim;
+    let replayedExisting = false;
 
     if (typeof window !== "undefined") {
       try {
-        const existingRaw = localStorage.getItem("RideSuraksha_filed_claims");
-        const existing: FiledSandboxClaim[] = existingRaw ? JSON.parse(existingRaw) : [];
+        const storageKey = getWorkerClaimsStorageKey(claimData.userId);
+        const existingRaw = localStorage.getItem(storageKey);
+        const parsed = existingRaw ? JSON.parse(existingRaw) : [];
+        const existing: FiledSandboxClaim[] = Array.isArray(parsed) ? parsed : [];
         const duplicateIdx = existing.findIndex(
           (item) =>
             item.id === recordId ||
@@ -205,16 +216,18 @@ export class DashboardAPI {
         );
         if (duplicateIdx === -1) {
           existing.unshift(newClaim);
-          localStorage.setItem("RideSuraksha_filed_claims", JSON.stringify(existing.slice(0, 25)));
+          localStorage.setItem(storageKey, JSON.stringify(existing.slice(0, 25)));
+          persistedClaim = newClaim;
         } else {
           const duplicate = existing[duplicateIdx];
-          persistedId = duplicate.id;
+          replayedExisting = true;
           if (duplicate.fraudOutcome === "NOT_EVALUATED" && fraudOutcome !== "NOT_EVALUATED") {
-            existing[duplicateIdx] = { ...duplicate, fraudOutcome };
-            localStorage.setItem("RideSuraksha_filed_claims", JSON.stringify(existing));
-            persistedOutcome = fraudOutcome;
+            const updated: FiledSandboxClaim = { ...duplicate, fraudOutcome };
+            existing[duplicateIdx] = updated;
+            localStorage.setItem(storageKey, JSON.stringify(existing));
+            persistedClaim = updated;
           } else {
-            persistedOutcome = duplicate.fraudOutcome;
+            persistedClaim = duplicate;
           }
         }
       } catch {
@@ -224,12 +237,16 @@ export class DashboardAPI {
           simulated: true,
           fraudOutcome,
           recordId,
+          persistedClaim: newClaim,
+          replayedExisting: false,
         };
       }
     }
 
-    const message =
-      persistedOutcome === "NOT_EVALUATED"
+    const persistedOutcome = persistedClaim.fraudOutcome;
+    const message = replayedExisting
+      ? `Existing sandbox receipt (${persistedClaim.id}) already recorded for this trigger (${persistedOutcome}). No duplicate payout created.`
+      : persistedOutcome === "NOT_EVALUATED"
         ? "Sandbox claim recorded locally. Oracle fraud evaluation unavailable. No real money disbursed."
         : `Sandbox claim evaluated (${persistedOutcome}) and recorded locally. No real money disbursed.`;
 
@@ -238,7 +255,9 @@ export class DashboardAPI {
       message,
       simulated: true,
       fraudOutcome: persistedOutcome,
-      recordId: persistedId,
+      recordId: persistedClaim.id,
+      persistedClaim,
+      replayedExisting,
     };
   }
 
