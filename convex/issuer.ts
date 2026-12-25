@@ -167,3 +167,30 @@ export function planUserIssuerReconciliation(params: {
     ),
   };
 }
+
+export type SandboxPayoutReconciliationAction =
+  | { action: "rebind"; toSubject: string }
+  | { action: "already_target" }
+  | { action: "unmapped"; userId: string };
+
+/**
+ * Classifies a `sandboxPayouts.userId` during a subject-changing cutover so
+ * unmapped / profile-less payout owners are surfaced explicitly instead of
+ * being silently skipped.
+ */
+export function classifySandboxPayoutSubject(
+  userId: string,
+  subjectMap: ReadonlyMap<string, string>,
+  targetSubjects: ReadonlySet<string>,
+): SandboxPayoutReconciliationAction {
+  const mapped = subjectMap.get(userId);
+  if (mapped !== undefined) {
+    return mapped === userId
+      ? { action: "already_target" }
+      : { action: "rebind", toSubject: mapped };
+  }
+  if (targetSubjects.has(userId)) {
+    return { action: "already_target" };
+  }
+  return { action: "unmapped", userId };
+}

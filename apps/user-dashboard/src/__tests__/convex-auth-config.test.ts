@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertConvexWritesEnabled,
   buildClerkTokenIdentifier,
+  classifySandboxPayoutSubject,
   normalizeClerkIssuerDomain,
   planUserIssuerReconciliation,
   validateSubjectMappings,
@@ -191,6 +192,31 @@ describe('Convex Clerk auth.config.ts and issuer utilities', () => {
     expect(() =>
       validateSubjectMappings([{ fromSubject: 'bad|sub', toSubject: 'user_x' }])
     ).toThrow(/non-empty Clerk subjects/);
+  });
+
+  it('surfaces unmapped profile-less payout owners instead of silently skipping them', () => {
+    const subjectMap = validateSubjectMappings([
+      { fromSubject: 'user_old_1', toSubject: 'user_new_1' },
+      { fromSubject: 'user_self', toSubject: 'user_self' },
+    ]);
+    const targetSubjects = new Set(subjectMap.values());
+
+    expect(classifySandboxPayoutSubject('user_old_1', subjectMap, targetSubjects)).toEqual({
+      action: 'rebind',
+      toSubject: 'user_new_1',
+    });
+    expect(classifySandboxPayoutSubject('user_new_1', subjectMap, targetSubjects)).toEqual({
+      action: 'already_target',
+    });
+    expect(classifySandboxPayoutSubject('user_self', subjectMap, targetSubjects)).toEqual({
+      action: 'already_target',
+    });
+    expect(
+      classifySandboxPayoutSubject('user_payout_only_omitted', subjectMap, targetSubjects)
+    ).toEqual({
+      action: 'unmapped',
+      userId: 'user_payout_only_omitted',
+    });
   });
 
   it('keeps root convex/ and apps/user-dashboard/convex/ mirrored files identical', () => {

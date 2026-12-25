@@ -2,6 +2,7 @@ import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
 import {
+  classifySandboxPayoutSubject,
   normalizeClerkIssuerDomain,
   planUserIssuerReconciliation,
   validateSubjectMappings,
@@ -361,6 +362,7 @@ export const reconcileSandboxPayoutSubjects = internalMutation({
       throw new Error("subjectMappings must be non-empty");
     }
     const subjectMap = validateSubjectMappings(args.subjectMappings);
+    const targetSubjects = new Set(subjectMap.values());
     const dryRun = args.dryRun ?? false;
     const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 200);
     const page = await ctx.db.query("sandboxPayouts").paginate({
@@ -369,17 +371,24 @@ export const reconcileSandboxPayoutSubjects = internalMutation({
     });
 
     let pageReconciledPayouts = 0;
+    const unmappedSubjects = new Set<string>();
     const now = Date.now();
     for (const payout of page.page) {
-      const nextSubject = subjectMap.get(payout.userId);
-      if (nextSubject !== undefined && nextSubject !== payout.userId) {
+      const decision = classifySandboxPayoutSubject(
+        payout.userId,
+        subjectMap,
+        targetSubjects,
+      );
+      if (decision.action === "rebind") {
         if (!dryRun) {
           await ctx.db.patch(payout._id, {
-            userId: nextSubject,
+            userId: decision.toSubject,
             updatedAt: now,
           });
         }
         pageReconciledPayouts += 1;
+      } else if (decision.action === "unmapped") {
+        unmappedSubjects.add(decision.userId);
       }
     }
 
@@ -387,6 +396,7 @@ export const reconcileSandboxPayoutSubjects = internalMutation({
       dryRun,
       pageInspectedPayouts: page.page.length,
       pageReconciledPayouts,
+      pageUnmappedPayoutSubjects: Array.from(unmappedSubjects),
       isDone: page.isDone,
       continueCursor: page.continueCursor,
     };
