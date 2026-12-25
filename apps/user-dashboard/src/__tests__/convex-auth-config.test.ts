@@ -1,6 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  buildClerkTokenIdentifier,
+  normalizeClerkIssuerDomain,
+  planUserIssuerReconciliation,
+  validateSubjectMappings,
+} from '../../convex/issuer';
 
 const ORIGINAL_ISSUER = process.env.CLERK_JWT_ISSUER_DOMAIN;
 
@@ -24,7 +30,7 @@ async function loadAuthConfig(issuer?: string) {
   return mod.default;
 }
 
-describe('Convex Clerk auth.config.ts', () => {
+describe('Convex Clerk auth.config.ts and issuer utilities', () => {
   it('normalizes a valid HTTPS Clerk issuer domain and binds applicationID convex', async () => {
     const config = await loadAuthConfig('  https://example-app.clerk.accounts.dev///  ');
     expect(config).toEqual({
@@ -47,7 +53,7 @@ describe('Convex Clerk auth.config.ts', () => {
     await expect(loadAuthConfig('   ')).rejects.toThrow(/CLERK_JWT_ISSUER_DOMAIN must be set/);
   });
 
-  it('rejects malformed, non-HTTPS, credentialed, query, or fragment issuer URLs', async () => {
+  it('rejects malformed, non-HTTPS, credentialed, query, fragment, and bare ?/# issuer URLs', async () => {
     await expect(loadAuthConfig('not-a-url')).rejects.toThrow(/valid HTTPS URL/);
     await expect(loadAuthConfig('http://example-app.clerk.accounts.dev')).rejects.toThrow(
       /clean https:\/\/ issuer URL/
@@ -61,11 +67,103 @@ describe('Convex Clerk auth.config.ts', () => {
     await expect(
       loadAuthConfig('https://example-app.clerk.accounts.dev#frag')
     ).rejects.toThrow(/clean https:\/\/ issuer URL/);
+    await expect(
+      loadAuthConfig('https://example-app.clerk.accounts.dev?')
+    ).rejects.toThrow(/clean https:\/\/ issuer URL/);
+    await expect(
+      loadAuthConfig('https://example-app.clerk.accounts.dev#')
+    ).rejects.toThrow(/clean https:\/\/ issuer URL/);
   });
 
-  it('keeps root convex/auth.config.ts and apps/user-dashboard/convex/auth.config.ts identical', () => {
-    const appConfigPath = path.resolve(__dirname, '../../convex/auth.config.ts');
-    const rootConfigPath = path.resolve(__dirname, '../../../../convex/auth.config.ts');
-    expect(fs.readFileSync(appConfigPath, 'utf8')).toBe(fs.readFileSync(rootConfigPath, 'utf8'));
+  it('plans issuer identity reconciliation safely for subject-preserving and mapped cutovers', () => {
+    const fromIssuer = normalizeClerkIssuerDomain('https://old-issuer.clerk.accounts.dev/');
+    const toIssuer = normalizeClerkIssuerDomain('https://new-issuer.clerk.accounts.dev/');
+
+    // Same-subject cutover preserves clerkId and rewrites tokenIdentifier issuer prefix
+    const preserved = planUserIssuerReconciliation({
+      tokenIdentifier: buildClerkTokenIdentifier(fromIssuer, 'user_abc123'),
+      clerkId: 'user_abc123',
+      normalizedFromIssuer: fromIssuer,
+      normalizedToIssuer: toIssuer,
+    });
+    expect(preserved).toEqual({
+      action: 'reconcile',
+      oldSubject: 'user_abc123',
+      newSubject: 'user_abc123',
+      nextTokenIdentifier: 'https://new-issuer.clerk.accounts.dev|user_abc123',
+    });
+
+    // Explicit subject mapping rebinds old subject to verified target subject and skips unmapped users
+    const mapping = validateSubjectMappings([
+      { fromSubject: 'user_old_1', toSubject: 'user_new_1' },
+    ]);
+    const mapped = planUserIssuerReconciliation({
+      tokenIdentifier: 'https://old-issuer.clerk.accounts.dev|user_old_1',
+      clerkId: 'user_old_1',
+      normalizedFromIssuer: fromIssuer,
+      normalizedToIssuer: toIssuer,
+      subjectMap: mapping,
+    });
+    expect(mapped).toEqual({
+      action: 'reconcile',
+      oldSubject: 'user_old_1',
+      newSubject: 'user_new_1',
+      nextTokenIdentifier: 'https://new-issuer.clerk.accounts.dev|user_new_1',
+    });
+
+    const unmapped = planUserIssuerReconciliation({
+      tokenIdentifier: 'https://old-issuer.clerk.accounts.dev|user_unmapped',
+      clerkId: 'user_unmapped',
+      normalizedFromIssuer: fromIssuer,
+      normalizedToIssuer: toIssuer,
+      subjectMap: mapping,
+    });
+    expect(unmapped.action).toBe('skip_unmapped_subject');
+
+    // Mismatched clerkId is skipped fail-closed instead of being rewritten
+    const mismatched = planUserIssuerReconciliation({
+      tokenIdentifier: 'https://old-issuer.clerk.accounts.dev|user_sub_a',
+      clerkId: 'user_sub_b',
+      normalizedFromIssuer: fromIssuer,
+      normalizedToIssuer: toIssuer,
+    });
+    expect(mismatched.action).toBe('skip_mismatched_clerk_id');
+
+    // Non-matching issuer rows are ignored
+    const otherIssuer = planUserIssuerReconciliation({
+      tokenIdentifier: 'https://new-issuer.clerk.accounts.dev|user_already_cutover',
+      clerkId: 'user_already_cutover',
+      normalizedFromIssuer: fromIssuer,
+      normalizedToIssuer: toIssuer,
+    });
+    expect(otherIssuer.action).toBe('ignore');
+  });
+
+  it('rejects duplicate or invalid entries in subjectMappings', () => {
+    expect(() =>
+      validateSubjectMappings([
+        { fromSubject: 'user_a', toSubject: 'user_x' },
+        { fromSubject: 'user_a', toSubject: 'user_y' },
+      ])
+    ).toThrow(/Duplicate fromSubject/);
+    expect(() =>
+      validateSubjectMappings([
+        { fromSubject: 'user_a', toSubject: 'user_x' },
+        { fromSubject: 'user_b', toSubject: 'user_x' },
+      ])
+    ).toThrow(/Duplicate toSubject/);
+    expect(() =>
+      validateSubjectMappings([{ fromSubject: 'bad|sub', toSubject: 'user_x' }])
+    ).toThrow(/non-empty Clerk subjects/);
+  });
+
+  it('keeps root convex/ and apps/user-dashboard/convex/ auth and migration files identical', () => {
+    const appConvexDir = path.resolve(__dirname, '../../convex');
+    const rootConvexDir = path.resolve(__dirname, '../../../../convex');
+    for (const file of ['issuer.ts', 'auth.config.ts', 'migrations.ts']) {
+      expect(fs.readFileSync(path.join(appConvexDir, file), 'utf8')).toBe(
+        fs.readFileSync(path.join(rootConvexDir, file), 'utf8')
+      );
+    }
   });
 });

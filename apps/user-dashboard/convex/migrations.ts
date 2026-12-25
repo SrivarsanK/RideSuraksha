@@ -1,6 +1,11 @@
 import { internalMutation, internalQuery } from "./_generated/server";
 import { v } from "convex/values";
 import type { Id } from "./_generated/dataModel";
+import {
+  normalizeClerkIssuerDomain,
+  planUserIssuerReconciliation,
+  validateSubjectMappings,
+} from "./issuer";
 
 const LEGACY_USER_FIELDS = [
   "aadhar",
@@ -164,6 +169,231 @@ export const backfillZoneTiers = internalMutation({
     return {
       inspected: page.page.length,
       updated,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+/**
+ * Operator-controlled, cursor-paginated reconciliation for switching a stateful
+ * Convex deployment from one Clerk issuer domain to another without orphaning
+ * existing user profiles, onboarding state, or sandbox payout history.
+ *
+ * Run with `dryRun: true` first to inventory affected users and detect conflicts
+ * before mutating production records. See `docs/CONVEX-STAGED-MIGRATION.md`.
+ */
+export const reconcileIssuerIdentities = internalMutation({
+  args: {
+    fromIssuer: v.string(),
+    toIssuer: v.string(),
+    dryRun: v.optional(v.boolean()),
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    subjectMappings: v.optional(
+      v.array(
+        v.object({
+          fromSubject: v.string(),
+          toSubject: v.string(),
+        }),
+      ),
+    ),
+  },
+  handler: async (ctx, args) => {
+    const normalizedFromIssuer = normalizeClerkIssuerDomain(
+      args.fromIssuer,
+      "fromIssuer",
+    );
+    const normalizedToIssuer = normalizeClerkIssuerDomain(
+      args.toIssuer,
+      "toIssuer",
+    );
+    if (normalizedFromIssuer === normalizedToIssuer) {
+      throw new Error("fromIssuer and toIssuer must be different Clerk issuers");
+    }
+
+    const subjectMap =
+      args.subjectMappings !== undefined
+        ? validateSubjectMappings(args.subjectMappings)
+        : undefined;
+
+    const dryRun = args.dryRun ?? false;
+    const limit = Math.min(Math.max(args.batchSize ?? 100, 1), 200);
+    const page = await ctx.db.query("users").paginate({
+      numItems: limit,
+      cursor: args.cursor ?? null,
+    });
+
+    let reconciledUsers = 0;
+    let reconciledPayouts = 0;
+    const conflictingUserIds: string[] = [];
+    const skippedMismatchedClerkId: string[] = [];
+    const skippedUnmappedUsers: string[] = [];
+    const claimedTargets = new Set<string>();
+    const claimedSubjects = new Set<string>();
+    const now = Date.now();
+
+    for (const user of page.page) {
+      const plan = planUserIssuerReconciliation({
+        tokenIdentifier: user.tokenIdentifier,
+        clerkId: user.clerkId,
+        normalizedFromIssuer,
+        normalizedToIssuer,
+        subjectMap,
+      });
+
+      if (plan.action === "ignore") {
+        continue;
+      }
+      if (plan.action === "skip_mismatched_clerk_id") {
+        skippedMismatchedClerkId.push(String(user._id));
+        continue;
+      }
+      if (plan.action === "skip_unmapped_subject") {
+        skippedUnmappedUsers.push(String(user._id));
+        continue;
+      }
+
+      const { nextTokenIdentifier, oldSubject, newSubject } = plan;
+
+      if (
+        claimedTargets.has(nextTokenIdentifier) ||
+        (newSubject !== oldSubject && claimedSubjects.has(newSubject))
+      ) {
+        conflictingUserIds.push(String(user._id));
+        continue;
+      }
+
+      const existingTarget = await ctx.db
+        .query("users")
+        .withIndex("by_tokenIdentifier", (q) =>
+          q.eq("tokenIdentifier", nextTokenIdentifier),
+        )
+        .first();
+      if (existingTarget !== null && existingTarget._id !== user._id) {
+        conflictingUserIds.push(String(user._id));
+        continue;
+      }
+
+      if (newSubject !== oldSubject) {
+        const existingSubjectOwner = await ctx.db
+          .query("users")
+          .withIndex("by_clerkId", (q) => q.eq("clerkId", newSubject))
+          .first();
+        if (
+          existingSubjectOwner !== null &&
+          existingSubjectOwner._id !== user._id
+        ) {
+          conflictingUserIds.push(String(user._id));
+          continue;
+        }
+      }
+
+      const payoutsToRebind =
+        newSubject !== oldSubject
+          ? await ctx.db
+              .query("sandboxPayouts")
+              .withIndex("by_userId", (q) => q.eq("userId", oldSubject))
+              .collect()
+          : [];
+
+      if (!dryRun) {
+        await ctx.db.patch(user._id, {
+          tokenIdentifier: nextTokenIdentifier,
+          clerkId: newSubject,
+          updatedAt: now,
+        });
+        for (const payout of payoutsToRebind) {
+          await ctx.db.patch(payout._id, {
+            userId: newSubject,
+            updatedAt: now,
+          });
+        }
+      }
+
+      claimedTargets.add(nextTokenIdentifier);
+      claimedSubjects.add(newSubject);
+      reconciledUsers += 1;
+      reconciledPayouts += payoutsToRebind.length;
+    }
+
+    return {
+      dryRun,
+      fromIssuer: normalizedFromIssuer,
+      toIssuer: normalizedToIssuer,
+      inspected: page.page.length,
+      reconciledUsers,
+      reconciledPayouts,
+      conflictingUserIds,
+      skippedMismatchedClerkId,
+      skippedUnmappedUsers,
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+/**
+ * Verifies full-table completion of `reconcileIssuerIdentities` before or after
+ * switching `CLERK_JWT_ISSUER_DOMAIN` on a stateful Convex deployment.
+ */
+export const verifyIssuerReconciliationComplete = internalQuery({
+  args: {
+    fromIssuer: v.string(),
+    toIssuer: v.string(),
+    batchSize: v.optional(v.number()),
+    cursor: v.optional(v.union(v.string(), v.null())),
+    oldSubjects: v.optional(v.array(v.string())),
+  },
+  handler: async (ctx, args) => {
+    const normalizedFromIssuer = normalizeClerkIssuerDomain(
+      args.fromIssuer,
+      "fromIssuer",
+    );
+    const normalizedToIssuer = normalizeClerkIssuerDomain(
+      args.toIssuer,
+      "toIssuer",
+    );
+    if (normalizedFromIssuer === normalizedToIssuer) {
+      throw new Error("fromIssuer and toIssuer must be different Clerk issuers");
+    }
+
+    const fromPrefix = `${normalizedFromIssuer}|`;
+    const toPrefix = `${normalizedToIssuer}|`;
+    const limit = Math.min(Math.max(args.batchSize ?? 200, 1), 500);
+    const page = await ctx.db.query("users").paginate({
+      numItems: limit,
+      cursor: args.cursor ?? null,
+    });
+
+    let remainingOldIssuerUsers = 0;
+    let targetIssuerUsers = 0;
+    for (const user of page.page) {
+      if (user.tokenIdentifier.startsWith(fromPrefix)) {
+        remainingOldIssuerUsers += 1;
+      } else if (user.tokenIdentifier.startsWith(toPrefix)) {
+        targetIssuerUsers += 1;
+      }
+    }
+
+    let remainingOldSubjectPayouts = 0;
+    if (args.oldSubjects && args.oldSubjects.length > 0) {
+      for (const oldSubject of new Set(args.oldSubjects)) {
+        const trimmed = oldSubject.trim();
+        if (!trimmed) continue;
+        const leftover = await ctx.db
+          .query("sandboxPayouts")
+          .withIndex("by_userId", (q) => q.eq("userId", trimmed))
+          .collect();
+        remainingOldSubjectPayouts += leftover.length;
+      }
+    }
+
+    return {
+      inspected: page.page.length,
+      remainingOldIssuerUsers,
+      targetIssuerUsers,
+      remainingOldSubjectPayouts,
       isDone: page.isDone,
       continueCursor: page.continueCursor,
     };
